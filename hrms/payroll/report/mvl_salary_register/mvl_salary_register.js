@@ -113,7 +113,13 @@ function mvl_salary_export_dialog(report) {
 			},
 		],
 		primary_action_label: __("Tải về"),
-		primary_action: ({ file_format, prepared_by, approved_by, prepared_title, approved_title }) => {
+		primary_action: ({
+			file_format,
+			prepared_by,
+			approved_by,
+			prepared_title,
+			approved_title,
+		}) => {
 			d.hide();
 			report.make_access_log("Export", file_format);
 
