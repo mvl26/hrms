@@ -22,7 +22,14 @@ def locking_sheet(employee: str, date) -> str | None:
 	"""Tên Bảng Công Tháng ĐÃ CHỐT phủ ngày này của nhân viên, hoặc None nếu kỳ còn mở.
 
 	Bảng có phòng ban chỉ khoá nhân viên thuộc phòng ban đó; bảng không ghi phòng ban khoá cả
-	công ty."""
+	công ty.
+
+	Bảng chốt MỘT PHẦN (có chọn / bỏ nhân viên trên báo cáo) chỉ khoá đúng những người CÓ TÊN trong
+	bảng. Khoá theo phạm vi thì người bị bỏ cũng bị khoá mà không nằm trên bảng nào đã ký: không sửa
+	được công, không chốt được ở bảng khác, còn cổng lương thì đối soát họ với một bảng họ không có
+	mặt."""
+	from hrms.hr.doctype.monthly_attendance_sheet.monthly_attendance_sheet import is_partial_sheet
+
 	if not (employee and date):
 		return None
 
@@ -39,10 +46,16 @@ def locking_sheet(employee: str, date) -> str | None:
 			"from_date": ["<=", date],
 			"to_date": [">=", date],
 		},
-		fields=["name", "department"],
+		fields=["name", "department", "only_employees", "excluded_employees"],
 	)
 	for s in sheets:
-		if not s.department or s.department == emp.department:
+		if is_partial_sheet(s.only_employees, s.excluded_employees):
+			if frappe.db.exists(
+				"Monthly Attendance Sheet Detail",
+				{"parenttype": "Monthly Attendance Sheet", "parent": s.name, "employee": employee},
+			):
+				return s.name
+		elif not s.department or s.department == emp.department:
 			return s.name
 	return None
 

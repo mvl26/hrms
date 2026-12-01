@@ -54,17 +54,67 @@ class AttendanceReview {
 			options: "Department",
 		});
 
+		// Chọn / bỏ / xếp nhân viên — y hệt bộ lọc của báo cáo bảng công, mang sang từ đó và chuyển
+		// tiếp sang Chốt công tháng: soát và chốt đúng danh sách người dùng đã chọn.
+		// Mỗi lần tick là một lần đổi bộ lọc → tải lại lưới. Còn ô sửa chưa lưu thì hỏi trước, không
+		// lặng lẽ bỏ (refresh() xoá `pending`).
+		const refresh_soon = frappe.utils.debounce(() => this.refresh_unless_unsaved(), 400);
+		const employee_picker = (fieldname, label) =>
+			this.page.add_field({
+				fieldtype: "MultiSelectList",
+				fieldname,
+				label,
+				get_data: (txt) =>
+					frappe
+						.call({
+							method: "hrms.hr.report.monthly_attendance_report.monthly_attendance_report.employee_options",
+							args: {
+								company: this.company.get_value(),
+								department: this.department.get_value(),
+								txt,
+							},
+						})
+						.then((r) => r.message || []),
+				change: refresh_soon,
+			});
+		this.only_employees = employee_picker("only_employees", __("Nhân viên"));
+		this.excluded_employees = employee_picker("excluded_employees", __("Bỏ nhân viên"));
+		// giá trị phải khớp `SORT_OPTIONS` ở monthly_attendance_report.py
+		this.sort_by = this.page.add_field({
+			fieldtype: "Select",
+			fieldname: "sort_by",
+			label: __("Sắp xếp"),
+			options: ["Họ và tên", "Tên", "Mã nhân viên", "Phòng ban", "Thứ tự đã chọn"],
+			default: "Họ và tên",
+		});
+
 		// nhận bộ lọc khi được mở từ báo cáo bảng công (giữ nguyên kỳ đang xem, không phải chọn lại)
 		const ro = frappe.route_options || {};
 		if (ro.month) this.month.val(String(ro.month));
 		if (ro.year) this.year.set_value(ro.year);
 		if (ro.company) this.company.set_value(ro.company);
 		if (ro.department) this.department.set_value(ro.department);
+		// mảng (route_options từ báo cáo), chuỗi JSON, hoặc chuỗi mã NV thường (link đánh dấu sẵn)
+		const ids = (v) => {
+			if (Array.isArray(v)) return v;
+			if (typeof v !== "string" || !v.trim()) return [];
+			if (v.trim().startsWith("[")) return JSON.parse(v);
+			return v
+				.split(/[\n,]/)
+				.map((x) => x.trim())
+				.filter(Boolean);
+		};
+		this.only_employees.values = ids(ro.only_employees);
+		this.only_employees.update_status();
+		this.excluded_employees.values = ids(ro.excluded_employees);
+		this.excluded_employees.update_status();
+		if (ro.sort_by) this.sort_by.set_input(ro.sort_by);
 		frappe.route_options = null;
 
 		for (const f of [this.year, this.company, this.department]) {
 			f.$input.on("change", () => this.refresh());
 		}
+		this.sort_by.$input.on("change", () => this.refresh_unless_unsaved());
 		this.month.on("change", () => this.refresh());
 	}
 
@@ -202,7 +252,21 @@ class AttendanceReview {
 			year: this.year.get_value(),
 			company: this.company.get_value(),
 			department: this.department.get_value() || undefined,
+			only_employees: this.only_employees.get_value() || [],
+			excluded_employees: this.excluded_employees.get_value() || [],
+			sort_by: this.sort_by.get_value() || "Họ và tên",
 		};
+	}
+
+	refresh_unless_unsaved() {
+		if (!this.pending.size) return this.refresh();
+		frappe.confirm(
+			__(
+				"Còn {0} ô đã sửa chưa lưu. Tải lại lưới theo danh sách mới sẽ bỏ các thay đổi đó?",
+				[this.pending.size],
+			),
+			() => this.refresh(),
+		);
 	}
 
 	refresh() {

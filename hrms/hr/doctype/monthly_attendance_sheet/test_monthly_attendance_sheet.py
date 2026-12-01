@@ -486,3 +486,198 @@ class TestFlowFromReportToPayroll(PerTestRollback, FrappeTestCase):
 		self.assertEqual(
 			len(second["refreshed"]), len(first["created"]), "phiếu nháp phải được lấy lại số công"
 		)
+
+
+class TestSheetEmployeeSelection(PerTestRollback, FrappeTestCase):
+	"""Chốt công theo danh sách chọn/bỏ trên báo cáo (quyết định 2026-12-01).
+
+	Bảng CÓ chọn nhân viên chỉ khoá đúng người có tên trong bảng — người bị bỏ phải còn chốt được ở bảng
+	khác. Bảng KHÔNG chọn ai giữ luật cũ: khoá cả phòng ban / công ty."""
+
+	DAY = "2097-03-10"
+
+	def setUp(self):
+		from hrms.tests.vn_test_utils import selection_fixture
+
+		self.fx = selection_fixture()
+
+	def sheet(self, department=None, only=(), excluded=(), sort_by=None, populate=True):
+		doc = frappe.get_doc(
+			{
+				"doctype": "Monthly Attendance Sheet",
+				"company": self.fx.company,
+				"department": department,
+				"month": "3",
+				"year": 2097,
+				"only_employees": "\n".join(only),
+				"excluded_employees": "\n".join(excluded),
+				"sort_by": sort_by,
+			}
+		).insert()
+		if populate:
+			doc.populate_from_attendance()
+			doc.save()
+		return doc
+
+	def listed(self, doc):
+		return [r.employee for r in doc.employees]
+
+	def get_or_create(self, **kw):
+		import json
+
+		from hrms.hr.doctype.monthly_attendance_sheet.monthly_attendance_sheet import get_or_create_sheet
+
+		for key in ("only_employees", "excluded_employees"):
+			if key in kw:
+				kw[key] = json.dumps(kw[key])  # đúng dạng Desk gửi lên
+		name = get_or_create_sheet("3", 2097, self.fx.company, **kw)
+		return frappe.get_doc("Monthly Attendance Sheet", name)
+
+	# ── lấy dữ liệu ──────────────────────────────────────────────────────────────────────────
+
+	def test_populate_takes_only_the_picked_people_in_the_picked_order(self):
+		doc = self.sheet(only=[self.fx.dung, self.fx.an], sort_by="Thứ tự đã chọn")
+		self.assertEqual(self.listed(doc), [self.fx.dung, self.fx.an])
+
+	def test_populate_leaves_excluded_people_off(self):
+		doc = self.sheet(department=self.fx.dept_a, excluded=[self.fx.an])
+		self.assertEqual(self.listed(doc), [self.fx.duc])
+
+	def test_selection_is_stored_one_id_per_line(self):
+		doc = self.sheet(only=[self.fx.an, f" {self.fx.duc} ", self.fx.an], populate=False)
+		self.assertEqual(doc.only_employees, f"{self.fx.an}\n{self.fx.duc}")
+
+	# ── khoá kỳ ──────────────────────────────────────────────────────────────────────────────
+
+	def test_a_sheet_with_a_selection_locks_only_the_people_on_it(self):
+		from hrms.hr.period_lock import locking_sheet
+
+		doc = self.sheet(department=self.fx.dept_a, excluded=[self.fx.an])
+		doc.submit()
+		self.assertEqual(locking_sheet(self.fx.duc, self.DAY), doc.name)
+		self.assertIsNone(locking_sheet(self.fx.an, self.DAY), "người bị bỏ không được bị khoá kỳ")
+
+	def test_a_sheet_without_a_selection_still_locks_the_whole_department(self):
+		from hrms.hr.period_lock import locking_sheet
+
+		doc = self.sheet(department=self.fx.dept_a, populate=False)  # bảng rỗng, như luật cũ
+		doc.submit()
+		self.assertEqual(locking_sheet(self.fx.an, self.DAY), doc.name)
+		self.assertIsNone(locking_sheet(self.fx.binh, self.DAY))
+
+	def test_the_payroll_gate_finds_no_closed_sheet_for_someone_left_off(self):
+		from hrms.vn_payroll.sheet_gate import submitted_sheet_for
+
+		doc = self.sheet(department=self.fx.dept_a, excluded=[self.fx.an])
+		doc.submit()
+		self.assertEqual(submitted_sheet_for(self.fx.duc, "2097-03-01", "2097-03-31"), doc.name)
+		self.assertIsNone(submitted_sheet_for(self.fx.an, "2097-03-01", "2097-03-31"))
+
+	# ── nhiều bảng cùng phạm vi ──────────────────────────────────────────────────────────────
+
+	def test_selection_sheets_share_a_scope_when_nobody_overlaps(self):
+		from hrms.hr.period_lock import locking_sheet
+
+		first = self.sheet(department=self.fx.dept_a, excluded=[self.fx.an])
+		first.submit()
+		second = self.sheet(department=self.fx.dept_a, only=[self.fx.an])
+		second.submit()
+		self.assertEqual(locking_sheet(self.fx.duc, self.DAY), first.name)
+		self.assertEqual(locking_sheet(self.fx.an, self.DAY), second.name)
+
+	def test_selection_sheets_may_not_share_a_person(self):
+		self.sheet(department=self.fx.dept_a, only=[self.fx.an, self.fx.duc])
+		with self.assertRaises(frappe.ValidationError) as caught:
+			self.sheet(department=self.fx.dept_a, only=[self.fx.an])
+		self.assertIn("Trần Thị An", str(caught.exception))
+
+	def test_a_whole_scope_sheet_cannot_sit_beside_a_partial_one(self):
+		self.sheet(department=self.fx.dept_a, only=[self.fx.an])
+		with self.assertRaises(frappe.ValidationError):
+			self.sheet(department=self.fx.dept_a, populate=False)
+
+	def test_a_partial_sheet_cannot_sit_beside_a_whole_scope_one(self):
+		self.sheet(department=self.fx.dept_a, populate=False)
+		with self.assertRaises(frappe.ValidationError):
+			self.sheet(department=self.fx.dept_a, only=[self.fx.an], populate=False)
+
+	def test_a_company_sheet_cannot_take_someone_on_a_signed_department_sheet(self):
+		"""Bảng cả phòng A đã ký khoá An. Bảng cấp công ty chọn An thì An nằm trên hai bảng đã ký."""
+		self.sheet(department=self.fx.dept_a, populate=False).submit()
+		with self.assertRaises(frappe.ValidationError) as caught:
+			self.sheet(only=[self.fx.an, self.fx.binh])
+		self.assertIn("Trần Thị An", str(caught.exception))
+
+	def test_partial_sheets_in_different_scopes_may_not_share_a_person(self):
+		self.sheet(department=self.fx.dept_a, only=[self.fx.an])
+		with self.assertRaises(frappe.ValidationError):
+			self.sheet(only=[self.fx.an, self.fx.binh])
+
+	def test_a_whole_company_sheet_cannot_cover_someone_on_a_department_partial_sheet(self):
+		self.sheet(department=self.fx.dept_a, only=[self.fx.an])
+		with self.assertRaises(frappe.ValidationError):
+			self.sheet(populate=False)
+
+	def test_partial_sheets_in_different_scopes_coexist_without_overlap(self):
+		self.sheet(department=self.fx.dept_a, only=[self.fx.an])
+		self.sheet(only=[self.fx.binh])  # không trùng ai → được
+
+	def test_an_empty_partial_sheet_cannot_be_signed(self):
+		"""Chọn người rồi đổi phòng ban → bảng 0 dòng: ký nó thì không khoá ai mà lại chặn bảng cả phòng."""
+		doc = self.sheet(department=self.fx.dept_a, only=[self.fx.binh])
+		self.assertEqual(doc.employees, [])
+		with self.assertRaises(frappe.ValidationError):
+			doc.submit()
+
+	# ── nút "Chốt công tháng" ────────────────────────────────────────────────────────────────
+
+	def test_get_or_create_builds_a_sheet_for_the_picked_people(self):
+		doc = self.get_or_create(
+			department=self.fx.dept_a, only_employees=[self.fx.duc, self.fx.an], sort_by="Tên"
+		)
+		self.assertEqual(self.listed(doc), [self.fx.an, self.fx.duc])
+		self.assertEqual(doc.only_employees, f"{self.fx.duc}\n{self.fx.an}")
+		self.assertEqual(doc.sort_by, "Tên")
+
+	def test_get_or_create_rewrites_the_open_draft_with_the_new_list(self):
+		first = self.get_or_create(department=self.fx.dept_a)
+		self.assertEqual(set(self.listed(first)), {self.fx.an, self.fx.duc})
+
+		second = self.get_or_create(department=self.fx.dept_a, excluded_employees=[self.fx.an])
+		self.assertEqual(second.name, first.name, "bảng nháp cùng phạm vi phải được dùng lại")
+		self.assertEqual(self.listed(second), [self.fx.duc])
+		self.assertEqual(second.excluded_employees, self.fx.an)
+
+	def test_get_or_create_opens_the_closed_sheet_for_the_same_list(self):
+		closed = self.get_or_create(department=self.fx.dept_a, excluded_employees=[self.fx.an])
+		closed.submit()
+		again = self.get_or_create(department=self.fx.dept_a, excluded_employees=[self.fx.an])
+		self.assertEqual(again.name, closed.name)
+
+	def test_get_or_create_closes_the_rest_on_a_second_sheet(self):
+		first = self.get_or_create(department=self.fx.dept_a, excluded_employees=[self.fx.an])
+		first.submit()
+		rest = self.get_or_create(department=self.fx.dept_a, only_employees=[self.fx.an])
+		self.assertNotEqual(rest.name, first.name)
+		self.assertEqual(self.listed(rest), [self.fx.an])
+
+	def test_get_or_create_leaves_a_draft_of_other_people_alone(self):
+		"""Bảng nháp [An] của người khác không bị ghi đè khi bấm với [Đức] — hai người không trùng."""
+		mine = self.get_or_create(department=self.fx.dept_a, only_employees=[self.fx.an])
+		other = self.get_or_create(department=self.fx.dept_a, only_employees=[self.fx.duc])
+		self.assertNotEqual(other.name, mine.name)
+		self.assertEqual(self.listed(frappe.get_doc("Monthly Attendance Sheet", mine.name)), [self.fx.an])
+		self.assertEqual(self.listed(other), [self.fx.duc])
+
+	def test_get_or_create_opens_the_signed_whole_sheet_even_with_a_selection(self):
+		"""Bảng cả phòng đã ký phủ mọi người trong phòng — chọn ai trong đó thì vẫn mở bảng ấy như trước."""
+		whole = self.get_or_create(department=self.fx.dept_a)
+		whole.submit()
+		again = self.get_or_create(department=self.fx.dept_a, excluded_employees=[self.fx.an])
+		self.assertEqual(again.name, whole.name)
+
+	def test_get_or_create_explains_when_a_whole_sheet_would_overlap_a_closed_partial_one(self):
+		self.get_or_create(department=self.fx.dept_a, excluded_employees=[self.fx.an]).submit()
+		with self.assertRaises(frappe.ValidationError) as caught:
+			self.get_or_create(department=self.fx.dept_a)
+		self.assertIn("Bỏ nhân viên", str(caught.exception))

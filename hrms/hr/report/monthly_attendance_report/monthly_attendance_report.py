@@ -12,6 +12,8 @@ remainder of each half goes to that code's own category — or to Vắng when th
 Read-only: never writes, so it is safe against payroll and existing data.
 """
 
+import json
+import unicodedata
 from calendar import monthrange
 from datetime import date
 
@@ -43,6 +45,16 @@ CODE_OWN_BUCKET = {"KH": BUCKET_MARRIAGE}
 
 # Thứ trong tuần theo lối viết của bảng chấm công VN. `date.weekday()`: 0 = thứ Hai … 6 = Chủ nhật.
 WEEKDAY_LABELS = ("T2", "T3", "T4", "T5", "T6", "T7", "CN")
+
+# Sắp xếp nhân viên trên bảng công. Một bộ chuỗi dùng chung cho bộ lọc report (JS), trang Soát công
+# và trường `sort_by` của Bảng Công Tháng — `test_sort_options_are_one_list_for_every_screen` giữ ba
+# nơi khớp nhau. "Họ và tên" là thứ tự xưa nay (ORDER BY employee_name) nên là mặc định.
+SORT_FULL_NAME = "Họ và tên"
+SORT_GIVEN_NAME = "Tên"  # tên gọi kiểu Việt: chữ CUỐI của họ tên
+SORT_EMPLOYEE_ID = "Mã nhân viên"
+SORT_DEPARTMENT = "Phòng ban"
+SORT_PICKED = "Thứ tự đã chọn"  # đúng thứ tự trong bộ lọc "Nhân viên"
+SORT_OPTIONS = (SORT_FULL_NAME, SORT_GIVEN_NAME, SORT_EMPLOYEE_ID, SORT_DEPARTMENT, SORT_PICKED)
 
 # Nghỉ lễ hưởng lương — suy từ Holiday List (không phải Attendance Code), đếm riêng một cột
 CATEGORY_HOLIDAY = "Nghỉ lễ"
@@ -286,6 +298,92 @@ def _company_filter(filters: Filters) -> list | None:
 	return companies
 
 
+def employee_list(value) -> list[str]:
+	"""Mã nhân viên từ một bộ lọc chọn/bỏ nhân viên, ở mọi dạng nó tới: list (gọi Python), chuỗi JSON
+	(form_dict, route_options của Desk) hoặc chuỗi mỗi dòng / dấu phẩy một mã (trường Small Text của
+	Bảng Công Tháng). Bỏ trùng nhưng GIỮ THỨ TỰ — đó chính là "Thứ tự đã chọn"."""
+	if not value:
+		return []
+	if isinstance(value, str):
+		text = value.strip()
+		value = json.loads(text) if text.startswith("[") else text.replace(",", "\n").splitlines()
+	out = []
+	for v in value:
+		v = str(v or "").strip()
+		if v and v not in out:
+			out.append(v)
+	return out
+
+
+def vn_sort_key(text: str | None) -> str:
+	"""Khoá so sánh chữ tiếng Việt: không phân biệt hoa thường và dấu (giống collation của DB), nhưng
+	`Đ` đứng SAU mọi chữ `D` như bảng chữ cái. So chuỗi Python trần thì `Đ` (U+0110) nhảy ra sau cả `Z`."""
+	text = (text or "").casefold().replace("đ", "d\x7f")
+	return "".join(ch for ch in unicodedata.normalize("NFD", text) if not unicodedata.combining(ch))
+
+
+def given_name(full_name: str | None) -> str:
+	"""Tên gọi của họ tên Việt — chữ cuối cùng ("Nguyễn Văn Bình" → "Bình")."""
+	words = (full_name or "").split()
+	return words[-1] if words else ""
+
+
+def sort_employees(rows: list, sort_by: str | None, picked: list[str] | None = None) -> list:
+	"""Xếp danh sách nhân viên theo `sort_by` (một trong `SORT_OPTIONS`).
+
+	`rows` tới đây đã theo họ tên (ORDER BY của truy vấn), và `sorted` của Python ổn định, nên mọi kiểu
+	xếp khác tự lấy họ tên làm khoá phụ. Không chọn / giá trị lạ → giữ nguyên thứ tự họ tên."""
+	if sort_by == SORT_GIVEN_NAME:
+		return sorted(rows, key=lambda e: vn_sort_key(given_name(e.employee_name)))
+	if sort_by == SORT_EMPLOYEE_ID:
+		return sorted(rows, key=lambda e: e.name)
+	if sort_by == SORT_DEPARTMENT:
+		# người chưa gán phòng ban xếp cuối
+		return sorted(rows, key=lambda e: (not e.department, vn_sort_key(e.department)))
+	if sort_by == SORT_PICKED and picked:
+		position = {emp: i for i, emp in enumerate(picked)}
+		return sorted(rows, key=lambda e: position.get(e.name, len(position)))
+	return rows
+
+
+@frappe.whitelist()
+def employee_options(
+	company: str | None = None, department: str | None = None, txt: str | None = None
+) -> list:
+	"""Lựa chọn cho ô "Nhân viên" / "Bỏ nhân viên" (MultiSelectList) trên báo cáo và trang Soát công.
+
+	`value` là mã NV (thứ bộ lọc gửi về server), `label` là họ tên để người dùng nhận ra. Gồm cả người
+	đã nghỉ việc: họ vẫn có thể có công trong kỳ đang xem (`get_employees` mới là nơi quyết ai thuộc
+	kỳ). Đi qua `get_list` nên tôn trọng quyền xem Employee của người dùng."""
+	filters = {}
+	if company:
+		filters["company"] = company
+	if department:
+		filters["department"] = department
+	or_filters = None
+	if txt:
+		like = f"%{txt}%"
+		or_filters = {"name": ["like", like], "employee_name": ["like", like]}
+	rows = frappe.get_list(
+		"Employee",
+		filters=filters,
+		or_filters=or_filters,
+		fields=["name", "employee_name", "department", "status"],
+		order_by="employee_name",
+		limit_page_length=500,
+	)
+	return [
+		{
+			"value": r.name,
+			"label": r.employee_name or r.name,
+			"description": " · ".join(
+				x for x in (r.name, r.department, _(r.status) if r.status != "Active" else None) if x
+			),
+		}
+		for r in rows
+	]
+
+
 def get_employees(filters: Filters, start, end) -> list:
 	"""Danh sách nhân viên dựng bảng công: người CÓ ĐI LÀM trong kỳ này.
 
@@ -295,8 +393,19 @@ def get_employees(filters: Filters, start, end) -> list:
 	Nhánh thứ hai không được bỏ: nghỉ việc ngày 15 thì 15 ngày đầu tháng vẫn phải được trả. Loại
 	thẳng mọi người không `Active` là quỵt công đã làm. Ngược lại, người `Inactive`/`Suspended`/
 	`Left` mà không có ngày nghỉ việc thì không thuộc kỳ nào — họ mới là thứ phải bỏ đi.
+
+	Bộ lọc chọn / bỏ nhân viên (`only_employees`, `excluded_employees`) chỉ THU HẸP phạm vi trên —
+	chọn người phòng khác hay người đã nghỉ trước kỳ thì họ vẫn không hiện. Lọc và xếp ở đây (nguồn
+	duy nhất của `get_sheet_rows`) nên báo cáo, file Excel, lưới Soát công và Bảng Công Tháng cùng ra
+	một danh sách, một thứ tự.
 	"""
 	conds = [["Employee", "date_of_joining", "<=", end]]
+	picked = employee_list(filters.get("only_employees"))
+	excluded = employee_list(filters.get("excluded_employees"))
+	if picked:
+		conds.append(["Employee", "name", "in", picked])
+	if excluded:
+		conds.append(["Employee", "name", "not in", excluded])
 	companies = _company_filter(filters)
 	if companies:
 		conds.append(["Employee", "company", "in", companies])
@@ -313,10 +422,20 @@ def get_employees(filters: Filters, start, end) -> list:
 			["Employee", "relieving_date", "is", "not set"],
 			["Employee", "relieving_date", ">=", start],
 		],
-		fields=["name", "employee_name", "holiday_list", "relieving_date", "date_of_joining", "status"],
-		order_by="employee_name",
+		fields=[
+			"name",
+			"employee_name",
+			"department",
+			"holiday_list",
+			"relieving_date",
+			"date_of_joining",
+			"status",
+		],
+		# khoá phụ `name`: trùng họ tên vẫn ra một thứ tự cố định — Excel đối chiếu dòng theo VỊ TRÍ
+		order_by="employee_name asc, name asc",
 	)
-	return [e for e in rows if e.status == "Active" or e.relieving_date]
+	rows = [e for e in rows if e.status == "Active" or e.relieving_date]
+	return sort_employees(rows, filters.get("sort_by"), picked)
 
 
 def get_attendances(filters: Filters, start, end) -> dict:

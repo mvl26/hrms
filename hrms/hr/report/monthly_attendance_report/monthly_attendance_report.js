@@ -56,11 +56,34 @@ frappe.query_reports["Monthly Attendance Report"] = {
 			fieldtype: "Check",
 			default: 1,
 		},
+		// Chọn / bỏ / xếp nhân viên — server lọc và xếp (`get_employees`), nên màn hình, file xuất,
+		// "Soát công" và "Chốt công tháng" bên dưới cùng ra MỘT danh sách, MỘT thứ tự.
+		{
+			fieldname: "only_employees",
+			label: __("Nhân viên"),
+			fieldtype: "MultiSelectList",
+			get_data: (txt) => vn_report_employee_options(txt),
+		},
+		{
+			fieldname: "excluded_employees",
+			label: __("Bỏ nhân viên"),
+			fieldtype: "MultiSelectList",
+			get_data: (txt) => vn_report_employee_options(txt),
+		},
+		{
+			// giá trị phải khớp `SORT_OPTIONS` ở monthly_attendance_report.py
+			fieldname: "sort_by",
+			label: __("Sắp xếp"),
+			fieldtype: "Select",
+			options: ["Họ và tên", "Tên", "Mã nhân viên", "Phòng ban", "Thứ tự đã chọn"],
+			default: "Họ và tên",
+		},
 	],
 
 	onload: function (report) {
 		// Luồng chấm công: BẢNG CÔNG (đang ở đây) -> soát công -> chốt công -> lương.
 		// Hai nút này là chặng nối; đứng ở báo cáo là đi tiếp được, không phải nhớ đường.
+		// Hai chặng sau đi theo đúng danh sách nhân viên đang chọn/bỏ ở đây (quyết định 2026-12-01).
 		report.page.add_inner_button(__("Soát công"), () => {
 			const f = report.get_values();
 			frappe.route_options = {
@@ -68,6 +91,7 @@ frappe.query_reports["Monthly Attendance Report"] = {
 				year: f.year,
 				company: f.company,
 				department: f.department,
+				...vn_report_selection(f),
 			};
 			frappe.set_route("attendance-review");
 		});
@@ -81,6 +105,7 @@ frappe.query_reports["Monthly Attendance Report"] = {
 					year: f.year,
 					company: f.company,
 					department: f.department,
+					...vn_report_selection(f),
 				},
 				freeze: true,
 				freeze_message: __("Đang mở bảng chốt công..."),
@@ -293,31 +318,65 @@ function vn_export_dialog(report) {
 			report.make_access_log("Export", file_format);
 
 			const filters = report.get_filter_values(true);
-			const visible_idx = report.datatable?.bodyRenderer.visibleRowIndices || [];
-			// dòng chú thích cuối bảng nằm ngoài vùng datatable đếm — bù lại như Frappe vẫn làm
-			if (visible_idx.length + 1 === report.data?.length)
-				visible_idx.push(visible_idx.length);
+			// KHÔNG bù "dòng chú thích cuối bảng" như bản cũ: dòng đó đã bỏ khỏi `data` từ lâu, đoạn bù
+			// còn lại thì cứ ẩn đúng người CUỐI danh sách là họ quay lại file.
+			const shown = vn_report_rows_on_screen(report);
+			const rows = shown ? { visible_idx: shown } : {};
 
 			if (file_format === "Excel") {
 				open_url_post(frappe.request.url, {
 					cmd: "hrms.hr.attendance_xlsx.download",
 					filters,
-					visible_idx,
+					...rows,
 					prepared_by: prepared_by || "",
 					approved_by: approved_by || "",
 				});
 			} else {
+				// CSV của Frappe chỉ giữ TẬP dòng đang hiện, không giữ thứ tự xếp cột (vẫn theo "Sắp xếp")
 				open_url_post(frappe.request.url, {
 					cmd: "frappe.desk.query_report.export_query",
 					report_name: report.report_name,
 					file_format_type: "CSV",
 					filters,
-					visible_idx,
+					...rows,
 				});
 			}
 		},
 	});
 	d.show();
+}
+
+// Chỉ số (trên `data` gốc) của các dòng ĐANG HIỆN, theo ĐÚNG thứ tự đang hiện: ô lọc đầu cột quyết
+// định dòng nào còn (`visibleRowIndices`), menu sắp xếp cột quyết định thứ tự (`rowViewOrder`).
+// `null` khi chưa có bảng trên màn hình → server lấy hết theo bộ lọc.
+function vn_report_rows_on_screen(report) {
+	const dt = report.datatable;
+	if (!dt) return null;
+	const shown = new Set(dt.bodyRenderer.visibleRowIndices || []);
+	return (dt.datamanager.rowViewOrder || []).filter((i) => shown.has(i));
+}
+
+// Bộ chọn/bỏ/xếp nhân viên của báo cáo — chuyển nguyên sang Soát công và Chốt công tháng.
+function vn_report_selection(f) {
+	return {
+		only_employees: f.only_employees || [],
+		excluded_employees: f.excluded_employees || [],
+		sort_by: f.sort_by || "Họ và tên",
+	};
+}
+
+// Lựa chọn cho hai ô chọn nhân viên: tên hiện ra, mã NV gửi đi; theo công ty + phòng ban đang lọc.
+function vn_report_employee_options(txt) {
+	return frappe
+		.call({
+			method: "hrms.hr.report.monthly_attendance_report.monthly_attendance_report.employee_options",
+			args: {
+				company: frappe.query_report.get_filter_value("company"),
+				department: frappe.query_report.get_filter_value("department"),
+				txt: txt,
+			},
+		})
+		.then((r) => r.message || []);
 }
 
 function is_dark_theme() {

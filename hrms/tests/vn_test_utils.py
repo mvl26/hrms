@@ -89,3 +89,47 @@ def test_employee(email: str = "vn_fixture@codes.com") -> str:
 	from erpnext.setup.doctype.employee.test_employee import make_employee
 
 	return make_employee(email, company=default_company())
+
+
+def test_department(name: str, company: str | None = None) -> str:
+	"""Phòng ban test (tạo nếu chưa có) — trả `name` đầy đủ, vd ``"ZZ Phòng A (test) - M"``."""
+	company = company or default_company()
+	existing = frappe.db.get_value("Department", {"department_name": name, "company": company})
+	if existing:
+		return existing
+	return (
+		frappe.get_doc({"doctype": "Department", "department_name": name, "company": company}).insert().name
+	)
+
+
+def selection_fixture(company: str | None = None) -> frappe._dict:
+	"""Bốn nhân viên ở hai phòng ban, tên chọn sao cho MỖI kiểu sắp xếp ra một thứ tự khác nhau:
+
+	=====  ================  ========  ==========================================
+	khoá   họ tên            phòng     ghi chú
+	=====  ================  ========  ==========================================
+	an     Trần Thị An       A         tên "An" đứng đầu khi xếp theo tên
+	binh   Nguyễn Văn Bình   B
+	dung   Phạm Dũng         B         "Dũng" (D) phải đứng TRƯỚC "Đức" (Đ)
+	duc    Lê Đức            A         đứng đầu khi xếp theo họ tên
+	=====  ================  ========  ==========================================
+
+	Họ tên:    duc, binh, dung, an  ·  Tên: an, binh, dung, duc  ·  Phòng ban: duc, an | binh, dung
+	"""
+	from erpnext.setup.doctype.employee.test_employee import make_employee
+
+	company = company or default_company()
+	dept_a = test_department("ZZ Chọn NV A (test)", company)
+	dept_b = test_department("ZZ Chọn NV B (test)", company)
+	people = {
+		"an": ("Trần Thị An", dept_a),
+		"binh": ("Nguyễn Văn Bình", dept_b),
+		"dung": ("Phạm Dũng", dept_b),
+		"duc": ("Lê Đức", dept_a),
+	}
+	fx = frappe._dict(company=company, dept_a=dept_a, dept_b=dept_b)
+	for key, (full_name, dept) in people.items():
+		fx[key] = make_employee(
+			f"sel_{key}@selection.test", company=company, first_name=full_name, department=dept
+		)
+	return fx
