@@ -112,7 +112,8 @@ def get_data(filters):
 			"total_working_days",
 			"net_pay",
 		],
-		order_by="employee",
+		# tháng tách 2 phiếu (probation_split): dòng thử việc trước, dòng chính thức sau
+		order_by="employee, start_date",
 	)
 	if not slips:
 		return []

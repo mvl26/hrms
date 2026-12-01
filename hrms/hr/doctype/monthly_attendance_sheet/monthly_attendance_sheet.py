@@ -120,44 +120,47 @@ class MonthlyAttendanceSheet(Document):
 		if self.docstatus != 1:
 			frappe.throw(_("Phải chốt công (submit) trước khi tính lương."))
 
-		created, refreshed, submitted, failed = [], [], [], []
-		for row in self.employees:
-			existing = frappe.db.get_value(
-				"Salary Slip",
-				{
-					"employee": row.employee,
-					"start_date": self.from_date,
-					"end_date": self.to_date,
-					"docstatus": ["<", 2],
-				},
-				["name", "docstatus"],
-				as_dict=True,
-			)
-			try:
-				if existing and existing.docstatus == 1:
-					submitted.append(existing.name)
-					continue
-				if existing:
-					doc = frappe.get_doc("Salary Slip", existing.name)
-					doc.save()  # validate chạy lại → số công cập nhật theo bảng vừa chốt
-					refreshed.append(doc.name)
-					continue
-				doc = frappe.new_doc("Salary Slip")
-				doc.employee = row.employee
-				doc.company = self.company
-				doc.start_date = self.from_date
-				doc.end_date = self.to_date
-				doc.insert()
-				created.append(doc.name)
-			except Exception as e:
-				failed.append(f"{row.employee_name or row.employee}: {str(e)[:200]}")
+		from hrms.vn_payroll.probation_split import segments
 
-		return {
-			"created": created,
-			"refreshed": refreshed,
-			"submitted": submitted,
-			"failed": failed,
-		}
+		result = {"created": [], "refreshed": [], "submitted": [], "failed": []}
+		for row in self.employees:
+			# Tháng chuyển thử việc → chính thức giữa kỳ: một phiếu cho mỗi đoạn (2 phiếu thật).
+			periods = segments(row.employee, self.from_date, self.to_date) or [(self.from_date, self.to_date)]
+			for start_date, end_date in periods:
+				try:
+					outcome, name = self.make_or_refresh_slip(row.employee, start_date, end_date)
+					result[outcome].append(name)
+				except Exception as e:
+					result["failed"].append(f"{row.employee_name or row.employee}: {str(e)[:200]}")
+		return result
+
+	def make_or_refresh_slip(self, employee, start_date, end_date) -> tuple[str, str]:
+		"""Một phiếu cho đúng [start_date, end_date]: tạo mới, lưu lại phiếu nháp, hoặc để yên phiếu đã
+		submit. Trả ``(nhóm kết quả, tên phiếu)``."""
+		existing = frappe.db.get_value(
+			"Salary Slip",
+			{
+				"employee": employee,
+				"start_date": start_date,
+				"end_date": end_date,
+				"docstatus": ["<", 2],
+			},
+			["name", "docstatus"],
+			as_dict=True,
+		)
+		if existing and existing.docstatus == 1:
+			return "submitted", existing.name
+		if existing:
+			doc = frappe.get_doc("Salary Slip", existing.name)
+			doc.save()  # validate chạy lại → số công cập nhật theo bảng vừa chốt
+			return "refreshed", doc.name
+		doc = frappe.new_doc("Salary Slip")
+		doc.employee = employee
+		doc.company = self.company
+		doc.start_date = start_date
+		doc.end_date = end_date
+		doc.insert()
+		return "created", doc.name
 
 	@frappe.whitelist()
 	def populate_from_attendance(self):

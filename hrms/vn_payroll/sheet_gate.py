@@ -96,11 +96,11 @@ def require_submitted_sheet(doc, method=None):
 		)
 
 
-def reconcile_with_sheet(doc, method=None):
-	"""So `payment_days` của phiếu với số công trong bảng đã chốt; lệch thì chặn."""
+def sheet_and_row(doc) -> tuple:
+	"""(tên bảng đã chốt, hàng của nhân viên) — (None, None) khi kỳ chưa chốt."""
 	sheet = submitted_sheet_for(doc.employee, doc.start_date, doc.end_date)
 	if not sheet:
-		return  # `require_submitted_sheet` lo phần chặn; ở đây không có gì để đối soát
+		return None, None  # `require_submitted_sheet` lo phần chặn; ở đây không có gì để đối soát
 
 	row = sheet_row_for(doc.employee, doc.start_date)
 	if not row:
@@ -110,27 +110,83 @@ def reconcile_with_sheet(doc, method=None):
 			),
 			title=_("Thiếu trong bảng công"),
 		)
+	return sheet, row
 
-	from_sheet = paid_days_in_sheet(row)
-	from_slip = flt(doc.get("payment_days"))
 
+def assert_matches_sheet(sheet: str, from_sheet: float, from_slip: float, slip_label: str = "") -> None:
 	if abs(from_sheet - from_slip) > TOLERANCE:
 		frappe.throw(
 			_(
 				"Phiếu lương không khớp Bảng Công Tháng đã chốt {0}.<br>"
 				"Bảng đã chốt: <b>{1}</b> công được trả<br>"
-				"Phiếu lương: <b>{2}</b> (payment_days)<br>"
+				"Phiếu lương: <b>{2}</b> (payment_days{4})<br>"
 				"Lệch <b>{3}</b> ngày. Hãy mở lại bảng chốt, soát công rồi chốt lại."
-			).format(sheet, from_sheet, from_slip, round(from_slip - from_sheet, 3)),
+			).format(sheet, from_sheet, from_slip, round(from_slip - from_sheet, 3), slip_label),
 			title=_("Lệch giữa bảng công và phiếu lương"),
 		)
 
 
+def reconcile_with_sheet(doc, method=None):
+	"""So `payment_days` của phiếu với số công trong bảng đã chốt; lệch thì chặn."""
+	sheet, row = sheet_and_row(doc)
+	if sheet:
+		assert_matches_sheet(sheet, paid_days_in_sheet(row), flt(doc.get("payment_days")))
+
+
+def reconcile_split_slips(doc) -> None:
+	"""Tháng tách 2 phiếu thử việc / chính thức (`probation_split`): bảng chốt ghi công CẢ tháng, nên so
+	với TỔNG `payment_days` của các phiếu đoạn chứ không với từng phiếu.
+
+	Chỉ so khi SUBMIT. Lúc lưu nháp, phiếu kia có thể còn số cũ (bảng vừa chốt lại, nút "Tạo phiếu
+	lương" làm mới lần lượt từng phiếu) — so tổng lúc đó thì kẹt cả hai phiếu nháp. Submit khi chưa đủ
+	phiếu → chặn: một nửa tháng đã chốt mà nửa kia chưa có thì không ai đối soát được nữa."""
+	from hrms.vn_payroll.probation_split import period_bounds, segments
+
+	if doc.docstatus != 1:
+		return
+
+	period_start, period_end = period_bounds(doc.start_date)
+	parts = segments(doc.employee, period_start, period_end) or []
+	siblings = [
+		s
+		for s in frappe.get_all(
+			"Salary Slip",
+			filters={
+				"employee": doc.employee,
+				"start_date": [">=", period_start],
+				"end_date": ["<=", period_end],
+				"docstatus": ["<", 2],
+				"name": ["!=", doc.name or ""],
+			},
+			fields=["start_date", "end_date", "payment_days"],
+		)
+		if (getdate(s.start_date), getdate(s.end_date)) in parts
+	]
+	if len(siblings) + 1 < len(parts):
+		frappe.throw(
+			_(
+				"Kỳ lương của nhân viên {0} gồm 2 phiếu (thử việc và chính thức). Phải lập đủ 2 phiếu "
+				"trước khi submit để đối soát tổng công với Bảng Công Tháng."
+			).format(frappe.bold(doc.get("employee_name") or doc.employee)),
+			title=_("Chưa đủ 2 phiếu"),
+		)
+
+	sheet, row = sheet_and_row(doc)
+	if sheet:
+		total = flt(doc.get("payment_days")) + sum(flt(s.payment_days) for s in siblings)
+		assert_matches_sheet(sheet, paid_days_in_sheet(row), total, _(", tổng 2 phiếu"))
+
+
 def gate(doc, method=None):
 	"""Điểm vào duy nhất cho `doc_events["Salary Slip"]["validate"]`."""
+	from hrms.vn_payroll.probation_split import slip_segment
+
 	if not gate_enabled():
 		return
 	if not (doc.get("employee") and doc.get("start_date") and doc.get("end_date")):
 		return
 	require_submitted_sheet(doc, method)
-	reconcile_with_sheet(doc, method)
+	if slip_segment(doc) is not None:
+		reconcile_split_slips(doc)
+	else:
+		reconcile_with_sheet(doc, method)

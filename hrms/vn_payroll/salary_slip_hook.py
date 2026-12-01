@@ -9,10 +9,11 @@ LOẠI lương suy TỪ cấu trúc của slip. Slip khác đi đường Frappe 
 """
 
 import frappe
-from frappe.utils import add_days, cint, flt, getdate, rounded
+from frappe.utils import cint, flt, rounded
 
 from hrms.vn_payroll.lunch import lunch_days_for_period, lunch_kept_days_for_period
 from hrms.vn_payroll.mvl import TAX_WITHHELD_TYPES, MVLInput, compute_mvl
+from hrms.vn_payroll.probation_split import period_bounds, slip_segment
 from hrms.vn_payroll.settings import config_from_settings
 from hrms.vn_payroll.setup_mvl import HR_ENTERED_COMPONENTS, REAL_EARNINGS, salary_type_of
 
@@ -117,39 +118,6 @@ def _day_paid_fraction(status, half_day_status, leave_type, lwp: set) -> float:
 	return 0.0  # Absent / trạng thái khác → không công
 
 
-def paid_work_days_between(employee: str, start, end) -> float:
-	"""Σ công CÓ LƯƠNG của Attendance đã submit trong [start, end] — để tách công theo giai đoạn khi
-	chuyển thử việc → chính thức. Giả định các ngày công đã có Attendance (miyano chấm đủ qua scheduler)."""
-	rows = frappe.get_all(
-		"Attendance",
-		filters={"employee": employee, "attendance_date": ["between", [start, end]], "docstatus": 1},
-		fields=["status", "half_day_status", "leave_type"],
-	)
-	if not rows:
-		return 0.0
-	lwp = unpaid_leave_types()
-	return sum(_day_paid_fraction(r.status, r.half_day_status, r.leave_type, lwp) for r in rows)
-
-
-def probation_worked_days(doc, salary_type: str) -> float:
-	"""Công thuộc giai đoạn THỬ VIỆC (hệ số 0.85) khi NV chuyển thử việc → chính thức GIỮA kỳ này.
-
-	Ngày chuyển = ``Employee.final_confirmation_date`` (Ngày chính thức); mọi ngày TRƯỚC đó là thử việc.
-	Chỉ áp cho slip loại Chính thức. NV giữ MỘT cấu trúc "Lương chính thức" từ đầu kỳ (thoả ràng buộc
-	ERPNext: slip cần SSA hiệu lực ≤ đầu kỳ) — phần thử việc chỉ là hệ số, suy từ ngày chính thức."""
-	if salary_type != "Chính thức":
-		return 0.0
-	conf = frappe.db.get_value("Employee", doc.employee, "final_confirmation_date")
-	if not conf:
-		return 0.0
-	conf = getdate(conf)
-	start, end = getdate(doc.start_date), getdate(doc.end_date)
-	if conf <= start:
-		return 0.0  # đã chính thức từ trước/đầu kỳ → cả kỳ hệ số 1.0
-	prob_end = min(add_days(conf, -1), end)  # ngày thử việc CUỐI trong kỳ (trước ngày chính thức)
-	return paid_work_days_between(doc.employee, start, prob_end)
-
-
 def set_working_days(doc, method=None) -> None:
 	"""ĐẶT mẫu số lương từ LỊCH TUẦN. Thay hẳn `add_paid_holidays` cũ.
 
@@ -178,7 +146,12 @@ def set_working_days(doc, method=None) -> None:
 	if not (doc.get("employee") and doc.get("start_date") and doc.get("end_date")):
 		return
 
-	doc.total_working_days = len(scheduled_days_between(doc.employee, doc.start_date, doc.end_date))
+	# Phiếu ĐOẠN (tháng tách thử việc / chính thức): mẫu số là công chuẩn của CẢ tháng — lương ngày vẫn
+	# là lương tháng / công chuẩn tháng. Đếm theo ngày của đoạn thì đoạn 1 ngày ra lương ngày = cả tháng.
+	standard_from, standard_to = (
+		period_bounds(doc.start_date) if slip_segment(doc) is not None else (doc.start_date, doc.end_date)
+	)
+	doc.total_working_days = len(scheduled_days_between(doc.employee, standard_from, standard_to))
 
 	# `actual_*` đã bị controller chặn theo ngày vào làm / nghỉ việc; vào hay nghỉ giữa kỳ thì
 	# những ngày ngoài khoảng đó không phải công của người này.
@@ -207,9 +180,10 @@ def apply_mvl(doc, method=None):
 	if not standard_days:
 		return  # tránh chia 0 khi kỳ toàn ngày nghỉ
 
-	lunch_days = flt(ssa.custom_lunch_days_override) or lunch_days_for_period(
-		doc.employee, doc.start_date, doc.end_date
-	)
+	# Số buổi ăn ghi đè trên SSA là con số của CẢ tháng — phiếu đoạn dùng nó thì trả ăn trưa 2 lần,
+	# nên phiếu đoạn luôn đếm buổi ăn thực tế trong đoạn của mình.
+	override = 0.0 if slip_segment(doc) is not None else flt(ssa.custom_lunch_days_override)
+	lunch_days = override or lunch_days_for_period(doc.employee, doc.start_date, doc.end_date)
 	inp = MVLInput(
 		salary_type=salary_type,
 		base=flt(ssa.base),
@@ -220,8 +194,6 @@ def apply_mvl(doc, method=None):
 		standard_days=standard_days,
 		worked_days=flt(doc.payment_days),
 		bonus=hr_entered_amount(doc),  # HR tự nhập, engine đọc chứ không ghi đè
-		# chuyển thử việc → chính thức giữa kỳ: công giai đoạn thử việc tính hệ số 0.85
-		probation_worked_days=probation_worked_days(doc, salary_type),
 		# Bán thời gian: cư trú (10%) hay không cư trú/nước ngoài (20%) — mặc định cư trú nếu chưa migrate field
 		is_resident=bool(ssa.get("custom_is_resident", 1))
 		if ssa.get("custom_is_resident") is not None
@@ -287,7 +259,7 @@ def _set_totals(doc):
 def _set_breakdown_fields(doc, inp, cfg, lunch_days):
 	"""Tham số KHÔNG phải tiền (không làm component được); mọi cột tiền đã là Salary Component."""
 	doc.custom_salary_type = inp.salary_type
-	doc.custom_coefficient = _effective_coefficient(inp, cfg)  # E — hệ số BLEND nếu chuyển giữa kỳ
+	doc.custom_coefficient = _effective_coefficient(inp, cfg)  # E
 	doc.custom_dependents_slip = inp.dependents  # M
 	doc.custom_lunch_days = int(lunch_days)  # số ngày ăn trưa (dữ liệu ăn trưa trên phiếu)
 	if doc.meta.has_field("custom_lunch_kept_days"):
@@ -297,10 +269,6 @@ def _set_breakdown_fields(doc, inp, cfg, lunch_days):
 
 
 def _effective_coefficient(inp, cfg) -> float:
-	"""Hệ số E hiển thị trên phiếu. Chuyển thử việc → chính thức giữa kỳ → trung bình có trọng số theo
-	công (0.85 phần thử việc, 1.0 phần chính thức); không chuyển → hệ số đơn của loại."""
-	base_e = cfg.probation_coef if inp.salary_type == "Thử việc" else 1.0
-	prob = min(max(inp.probation_worked_days, 0.0), inp.worked_days)
-	if prob and inp.worked_days:
-		return round((cfg.probation_coef * prob + base_e * (inp.worked_days - prob)) / inp.worked_days, 4)
-	return base_e
+	"""Hệ số E hiển thị trên phiếu: hệ số của loại. Tháng chuyển thử việc → chính thức giữa kỳ đã được
+	tách thành 2 phiếu (``probation_split``), nên mỗi phiếu chỉ còn một hệ số."""
+	return cfg.probation_coef if inp.salary_type == "Thử việc" else 1.0

@@ -55,7 +55,8 @@ gian. Kế hoạch triển khai: `docs/tasks/plan-miyano-payslip-types.md`. Quy�
 - Kê khai U giữ công thức chung K + Q + S − J (HR chốt).
 - Hạch toán: gương chi phí không gồm Q (công ty không chịu) → Nợ 6421 = K, Có 3335 = Q, Có 334 = K − Q.
 - Ngưỡng/tỷ lệ là `MVLConfig.probation_tax_threshold` / `probation_tax_rate` (5tr / 10%), chưa đưa ra
-  Payroll Settings. Phiếu Chính thức có công thử việc giữa kỳ (hệ số blend) KHÔNG đổi — vẫn lũy tiến.
+  Payroll Settings. Tháng chuyển thử việc → chính thức giữa kỳ: từ 2026-12-01 lập 2 phiếu thật
+  (hệ số blend đã gỡ) — xem `docs/spec/probation-split-payslips.md`.
 
 Component mới: `Hỗ trợ điện thoại`, `Hỗ trợ xăng xe`, `Thưởng KPI` (Earning, chịu thuế, cộng net, Nợ
 6421) và `KPCĐ - Công ty` (Deduction, không trừ net, Có 3382). `Tiền thưởng` giữ tên, hiển thị là

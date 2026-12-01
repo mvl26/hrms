@@ -27,6 +27,7 @@ from erpnext.accounts.utils import get_fiscal_year
 
 from hrms.payroll.doctype.salary_slip.salary_slip_loan_utils import if_lending_app_installed
 from hrms.payroll.doctype.salary_withholding.salary_withholding import link_bank_entry_in_salary_withholdings
+from hrms.vn_payroll.probation_split import segments
 
 
 class PayrollEntry(Document):
@@ -74,8 +75,11 @@ class PayrollEntry(Document):
 			.select(SalarySlip.employee, SalarySlip.name)
 			.where(
 				(SalarySlip.employee.isin([emp.employee for emp in self.employees]))
-				& (SalarySlip.start_date == self.start_date)
-				& (SalarySlip.end_date == self.end_date)
+				# Miyano: mọi phiếu NẰM TRONG kỳ, không chỉ phiếu đúng ngày cả kỳ — tháng chuyển thử
+				# việc → chính thức là 2 phiếu đoạn (probation_split), so bằng ngày cả kỳ thì không thấy
+				# và Payroll Entry lập thêm 2 phiếu nữa = trả lương 2 lần.
+				& (SalarySlip.start_date >= self.start_date)
+				& (SalarySlip.end_date <= self.end_date)
 				& (SalarySlip.docstatus != 2)
 			)
 		).run(as_dict=True)
@@ -1343,8 +1347,9 @@ def remove_payrolled_employees(emp_list, start_date, end_date):
 		.select(SalarySlip.employee)
 		.where(
 			(SalarySlip.docstatus == 1)
-			& (SalarySlip.start_date == start_date)
-			& (SalarySlip.end_date == end_date)
+			# Miyano: phiếu nằm trong kỳ, kể cả 2 phiếu đoạn của tháng tách (xem validate_existing_salary_slips)
+			& (SalarySlip.start_date >= start_date)
+			& (SalarySlip.end_date <= end_date)
 		)
 	).run(pluck=True)
 
@@ -1465,8 +1470,20 @@ def create_salary_slips_for_employees(employees, args, publish_progress=True):
 
 		employees = list(set(employees) - set(salary_slips_exist_for))
 		for emp in employees:
-			args.update({"doctype": "Salary Slip", "employee": emp})
-			frappe.get_doc(args).insert()
+			# Miyano: tháng chuyển thử việc → chính thức giữa kỳ lập 2 phiếu thật, mỗi đoạn một phiếu
+			# (`hrms.vn_payroll.probation_split`). Dựng dict riêng cho từng phiếu — `args` là ngày kỳ
+			# dùng chung cho mọi nhân viên sau, không được ghi đè.
+			periods = segments(emp, args.start_date, args.end_date) or [(args.start_date, args.end_date)]
+			for start_date, end_date in periods:
+				frappe.get_doc(
+					{
+						**args,
+						"doctype": "Salary Slip",
+						"employee": emp,
+						"start_date": start_date,
+						"end_date": end_date,
+					}
+				).insert()
 
 			count += 1
 			if publish_progress:
