@@ -143,12 +143,17 @@ doc_events = {
 	# 2. `sheet_gate.gate` — chặn phiếu khi kỳ chưa chốt công và đối soát với bảng đã chốt. Mặc định
 	#    TẮT — bật bằng site config `hrms_enforce_sheet_gate` (spec §7).
 	# 3. `apply_mvl` — engine lương, đọc số ngày đã chuẩn hoá ở bước 1.
+	# 0. `probation_split` — tháng chuyển thử việc → chính thức giữa kỳ là 2 phiếu thật. Chặn phiếu phủ
+	#    qua ngày chính thức ở `before_validate` (trước lỗi gốc ERPNext), chặn phiếu Chính thức của kỳ
+	#    trước ngày chính thức ở đầu `validate`.
 	"Salary Slip": {
+		"before_validate": "hrms.vn_payroll.probation_split.before_validate",
 		"validate": [
+			"hrms.vn_payroll.probation_split.check_official_before_confirmation",
 			"hrms.vn_payroll.salary_slip_hook.set_working_days",
 			"hrms.vn_payroll.sheet_gate.gate",
 			"hrms.vn_payroll.salary_slip_hook.apply_mvl",
-		]
+		],
 	},
 	# Miyano: gắn mã công cho Loại nghỉ ngay tại form Loại nghỉ. Nguồn sự thật vẫn là
 	# Attendance Code.leave_type (một loại nghỉ ứng nhiều mã: P và 1/2P) — ô trên Leave Type chỉ là

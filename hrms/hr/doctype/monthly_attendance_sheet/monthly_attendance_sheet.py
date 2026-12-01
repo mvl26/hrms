@@ -15,7 +15,9 @@ from frappe.utils import cint, getdate
 
 from hrms.hr.report.monthly_attendance_report.monthly_attendance_report import (
 	BUCKET_MARRIAGE,
+	SORT_FULL_NAME,
 	TOTAL_PAID,
+	employee_list,
 )
 
 # Nhóm của mã công → cột tổng trên bảng. Bảng chỉ mang MỘT con số công: "Tổng công" = số ngày công
@@ -42,13 +44,90 @@ CATEGORY_FIELD = {
 }
 
 
+SHEET = "Monthly Attendance Sheet"
+SHEET_ROW = "Monthly Attendance Sheet Detail"
+
+
+def is_partial_sheet(only_employees, excluded_employees) -> bool:
+	"""Bảng chốt MỘT PHẦN phạm vi — có chọn hoặc bỏ nhân viên. Bảng loại này chỉ khoá kỳ đúng những
+	người có tên trong bảng (`period_lock.locking_sheet`); bảng không chọn ai khoá cả phòng ban/công ty."""
+	return bool(employee_list(only_employees) or employee_list(excluded_employees))
+
+
+def sheet_members(names: list[str]) -> dict[str, set[str]]:
+	"""{bảng: {mã NV có tên trong bảng}} cho nhiều bảng, một truy vấn."""
+	members = {n: set() for n in names}
+	if names:
+		for r in frappe.get_all(
+			SHEET_ROW, filters={"parenttype": SHEET, "parent": ["in", names]}, fields=["parent", "employee"]
+		):
+			members[r.parent].add(r.employee)
+	return members
+
+
+def covers_by_scope(sheet_department: str | None, employee_department: str | None) -> bool:
+	"""Bảng cả phạm vi (không chọn ai) có phủ người thuộc phòng này không — đúng luật của `period_lock`."""
+	return not sheet_department or sheet_department == employee_department
+
+
 class MonthlyAttendanceSheet(Document):
 	def validate(self):
 		self.set_period_dates()
+		self.normalize_selection()
 		self.check_duplicate()
 
+	def normalize_selection(self):
+		"""Tập chọn lưu một dạng duy nhất: mỗi dòng một mã NV, không trùng, giữ thứ tự chọn."""
+		self.only_employees = "\n".join(employee_list(self.only_employees))
+		self.excluded_employees = "\n".join(employee_list(self.excluded_employees))
+		self.sort_by = self.sort_by or SORT_FULL_NAME
+
+	def has_employee_selection(self) -> bool:
+		return is_partial_sheet(self.only_employees, self.excluded_employees)
+
+	def selection_filters(self) -> dict:
+		"""Bộ lọc chọn/bỏ/xếp nhân viên của bảng, đúng dạng `get_sheet_rows` / `build_review_grid` nhận."""
+		return {
+			"only_employees": employee_list(self.only_employees),
+			"excluded_employees": employee_list(self.excluded_employees),
+			"sort_by": self.sort_by or SORT_FULL_NAME,
+		}
+
+	def period_filters(self) -> frappe._dict:
+		"""Toàn bộ bộ lọc dựng bảng này: kỳ, phạm vi và danh sách chọn/bỏ/xếp nhân viên."""
+		filters = frappe._dict(
+			month=self.month,
+			year=self.year,
+			company=self.company,
+			include_company_descendants=self.include_company_descendants,
+			**self.selection_filters(),
+		)
+		if self.department:
+			filters.department = self.department
+		return filters
+
+	def selected_employees(self) -> set[str]:
+		"""Mã NV bảng này SẼ gồm theo bộ lọc của nó — biết được trước khi lấy dữ liệu."""
+		from hrms.hr.report.monthly_attendance_report.monthly_attendance_report import get_employees
+
+		self.set_period_dates()
+		return {e.name for e in get_employees(self.period_filters(), self.from_date, self.to_date)}
+
 	def before_submit(self):
+		self.refuse_empty_partial_sheet()
 		self.warn_about_unreviewed_days()
+
+	def refuse_empty_partial_sheet(self):
+		"""Bảng chốt một phần chỉ khoá người CÓ TÊN trong bảng. Không có ai thì ký nó chẳng khoá được gì,
+		mà vẫn chặn mọi bảng cả phạm vi (`check_duplicate`). Hay gặp khi chọn người rồi đổi phòng ban."""
+		if self.has_employee_selection() and not self.employees:
+			frappe.throw(
+				_(
+					"Bảng chưa có nhân viên nào trong danh sách đã chọn. Kiểm tra lại Phòng ban và danh "
+					"sách Nhân viên / Bỏ nhân viên, rồi bấm Lấy dữ liệu chấm công."
+				),
+				title=_("Bảng chốt trống"),
+			)
 
 	def warn_about_unreviewed_days(self):
 		"""Chốt công là hành động KHOÁ kỳ — sau đó không sửa được nữa nếu không huỷ bảng. Nên trước
@@ -57,15 +136,7 @@ class MonthlyAttendanceSheet(Document):
 		thật, và người chốt mới là người quyết."""
 		from hrms.hr.attendance_review import build_review_grid, flag_labels
 
-		grid = build_review_grid(
-			{
-				"month": self.month,
-				"year": self.year,
-				"company": self.company,
-				"include_company_descendants": self.include_company_descendants,
-				**({"department": self.department} if self.department else {}),
-			}
-		)
+		grid = build_review_grid(self.period_filters())  # chỉ soi những người bảng này chốt
 		counts = {}
 		for day_flags in grid["flags"].values():
 			for flags in day_flags.values():
@@ -93,17 +164,90 @@ class MonthlyAttendanceSheet(Document):
 		self.to_date = getdate(f"{year}-{month:02d}-{days:02d}")
 
 	def check_duplicate(self):
-		filters = {
-			"company": self.company,
-			"month": self.month,
-			"year": self.year,
-			"docstatus": ["<", 2],
-			"name": ["!=", self.name or ""],
+		"""Mỗi người chỉ được nằm trên MỘT bảng chốt của kỳ. Hai luật:
+
+		1. Trong một phạm vi (công ty, phòng ban, tháng): MỘT bảng cả phạm vi, HOẶC nhiều bảng chốt một
+		   phần (có chọn / bỏ nhân viên).
+		2. Có bảng chốt một phần dính vào thì xét cả các phạm vi khác cùng công ty: bảng cấp công ty chọn
+		   một người đã nằm trên bảng của phòng họ là người đó nằm trên hai bảng. Hai bảng cả phạm vi ở
+		   hai phạm vi khác nhau (công ty và một phòng) vẫn được như trước."""
+		others = frappe.get_all(
+			SHEET,
+			filters={
+				"company": self.company,
+				"month": self.month,
+				"year": self.year,
+				"docstatus": ["<", 2],
+				"name": ["!=", self.name or ""],
+			},
+			fields=["name", "department", "only_employees", "excluded_employees"],
+		)
+		if not others:
+			return
+		for o in others:
+			o.partial = is_partial_sheet(o.only_employees, o.excluded_employees)
+
+		same_scope = [o for o in others if (o.department or None) == (self.department or None)]
+		whole = [o.name for o in same_scope if not o.partial]
+		if whole:
+			frappe.throw(_("Đã có Bảng công tháng {0} cho đơn vị/tháng này.").format(whole[0]))
+		if same_scope and not self.has_employee_selection():
+			frappe.throw(
+				_(
+					"Đã có Bảng công tháng {0} chốt một phần nhân viên của đơn vị/tháng này. Muốn chốt "
+					"những người còn lại, chọn họ ở bộ lọc Nhân viên (hoặc dùng Bỏ nhân viên) trên báo "
+					"cáo Bảng chấm công tháng rồi bấm Chốt công tháng."
+				).format(", ".join(o.name for o in same_scope)),
+				title=_("Kỳ đã có bảng chốt"),
+			)
+		self.check_nobody_on_two_sheets(others)
+
+	def check_nobody_on_two_sheets(self, others: list):
+		"""Luật 2 của `check_duplicate`. Bảng một phần phủ đúng người có tên; bảng cả phạm vi phủ mọi
+		người thuộc phạm vi của nó (theo phòng ban hiện tại — y như `period_lock`)."""
+		members = sheet_members([o.name for o in others if o.partial])
+		mine_partial = self.has_employee_selection()
+		mine = {r.employee for r in self.employees if r.employee}
+		candidates = mine if mine_partial else set().union(set(), *members.values())
+		if not candidates:
+			return
+		people = {
+			e.name: e
+			for e in frappe.get_all(
+				"Employee",
+				filters={"name": ["in", list(candidates)]},
+				fields=["name", "employee_name", "department"],
+			)
 		}
-		filters["department"] = self.department if self.department else ["is", "not set"]
-		existing = frappe.db.get_value("Monthly Attendance Sheet", filters, "name")
-		if existing:
-			frappe.throw(_("Đã có Bảng công tháng {0} cho đơn vị/tháng này.").format(existing))
+
+		def dept(emp):
+			return (people.get(emp) or frappe._dict()).department
+
+		clash = {}
+		for o in others:
+			if mine_partial:
+				hits = (
+					mine & members[o.name]
+					if o.partial
+					else {e for e in mine if covers_by_scope(o.department, dept(e))}
+				)
+			elif o.partial:
+				hits = {e for e in members[o.name] if covers_by_scope(self.department, dept(e))}
+			else:
+				continue  # hai bảng cả phạm vi, khác phạm vi: luật cũ cho phép
+			for e in hits:
+				clash.setdefault(e, set()).add(o.name)
+		if clash:
+			frappe.throw(
+				_(
+					"{0} đã nằm trên Bảng công tháng {1} của cùng kỳ. Mỗi người chỉ được nằm trên một bảng "
+					"chốt — bỏ họ khỏi danh sách (Bỏ nhân viên), hoặc huỷ bảng kia (xoá nếu còn nháp) trước."
+				).format(
+					", ".join(sorted((people.get(e) or frappe._dict()).employee_name or e for e in clash)),
+					", ".join(sorted(set().union(*clash.values()))),
+				),
+				title=_("Trùng nhân viên giữa hai bảng chốt"),
+			)
 
 	@frappe.whitelist()
 	def create_salary_slips(self) -> dict:
@@ -120,44 +264,47 @@ class MonthlyAttendanceSheet(Document):
 		if self.docstatus != 1:
 			frappe.throw(_("Phải chốt công (submit) trước khi tính lương."))
 
-		created, refreshed, submitted, failed = [], [], [], []
-		for row in self.employees:
-			existing = frappe.db.get_value(
-				"Salary Slip",
-				{
-					"employee": row.employee,
-					"start_date": self.from_date,
-					"end_date": self.to_date,
-					"docstatus": ["<", 2],
-				},
-				["name", "docstatus"],
-				as_dict=True,
-			)
-			try:
-				if existing and existing.docstatus == 1:
-					submitted.append(existing.name)
-					continue
-				if existing:
-					doc = frappe.get_doc("Salary Slip", existing.name)
-					doc.save()  # validate chạy lại → số công cập nhật theo bảng vừa chốt
-					refreshed.append(doc.name)
-					continue
-				doc = frappe.new_doc("Salary Slip")
-				doc.employee = row.employee
-				doc.company = self.company
-				doc.start_date = self.from_date
-				doc.end_date = self.to_date
-				doc.insert()
-				created.append(doc.name)
-			except Exception as e:
-				failed.append(f"{row.employee_name or row.employee}: {str(e)[:200]}")
+		from hrms.vn_payroll.probation_split import segments
 
-		return {
-			"created": created,
-			"refreshed": refreshed,
-			"submitted": submitted,
-			"failed": failed,
-		}
+		result = {"created": [], "refreshed": [], "submitted": [], "failed": []}
+		for row in self.employees:
+			# Tháng chuyển thử việc → chính thức giữa kỳ: một phiếu cho mỗi đoạn (2 phiếu thật).
+			periods = segments(row.employee, self.from_date, self.to_date) or [(self.from_date, self.to_date)]
+			for start_date, end_date in periods:
+				try:
+					outcome, name = self.make_or_refresh_slip(row.employee, start_date, end_date)
+					result[outcome].append(name)
+				except Exception as e:
+					result["failed"].append(f"{row.employee_name or row.employee}: {str(e)[:200]}")
+		return result
+
+	def make_or_refresh_slip(self, employee, start_date, end_date) -> tuple[str, str]:
+		"""Một phiếu cho đúng [start_date, end_date]: tạo mới, lưu lại phiếu nháp, hoặc để yên phiếu đã
+		submit. Trả ``(nhóm kết quả, tên phiếu)``."""
+		existing = frappe.db.get_value(
+			"Salary Slip",
+			{
+				"employee": employee,
+				"start_date": start_date,
+				"end_date": end_date,
+				"docstatus": ["<", 2],
+			},
+			["name", "docstatus"],
+			as_dict=True,
+		)
+		if existing and existing.docstatus == 1:
+			return "submitted", existing.name
+		if existing:
+			doc = frappe.get_doc("Salary Slip", existing.name)
+			doc.save()  # validate chạy lại → số công cập nhật theo bảng vừa chốt
+			return "refreshed", doc.name
+		doc = frappe.new_doc("Salary Slip")
+		doc.employee = employee
+		doc.company = self.company
+		doc.start_date = start_date
+		doc.end_date = end_date
+		doc.insert()
+		return "created", doc.name
 
 	@frappe.whitelist()
 	def populate_from_attendance(self):
@@ -168,17 +315,8 @@ class MonthlyAttendanceSheet(Document):
 			frappe.throw(_("Chỉ lấy dữ liệu được khi bảng còn ở trạng thái nháp."))
 		self.set_period_dates()
 
-		filters = frappe._dict(
-			month=self.month,
-			year=self.year,
-			company=self.company,
-			include_company_descendants=self.include_company_descendants,
-		)
-		if self.department:
-			filters.department = self.department
-
 		self.set("employees", [])
-		for r in get_sheet_rows(filters):
+		for r in get_sheet_rows(self.period_filters()):  # đúng danh sách + thứ tự đã chọn trên báo cáo
 			row = {
 				"employee": r["employee"],
 				"employee_name": r["employee_name"],
@@ -195,32 +333,98 @@ class MonthlyAttendanceSheet(Document):
 
 @frappe.whitelist()
 def get_or_create_sheet(
-	month: int | str, year: int | str, company: str, department: str | None = None
+	month: int | str,
+	year: int | str,
+	company: str,
+	department: str | None = None,
+	only_employees: str | list | None = None,
+	excluded_employees: str | list | None = None,
+	sort_by: str | None = None,
 ) -> str:
-	"""Mở bảng chốt công của kỳ này, tạo mới nếu chưa có — dùng cho nút "Chốt công" trên báo cáo.
+	"""Mở bảng chốt công của kỳ này cho ĐÚNG danh sách nhân viên đang chọn trên báo cáo / Soát công —
+	dùng cho nút "Chốt công tháng".
+
+	1. Đã có bảng cùng phạm vi, cùng tập chọn/bỏ → mở nó (bảng đã chốt thì mở nguyên trạng).
+	2. Bảng CẢ PHẠM VI đã chốt → mở nó: nó đã phủ mọi người trong phạm vi, như trước khi có bộ lọc.
+	3. Có bảng NHÁP dùng lại được (`reusable_draft`) → ghi danh sách mới vào đó rồi lấy lại dữ liệu.
+	4. Còn lại → tạo bảng mới. Trùng người với bảng khác thì `check_duplicate` báo kèm tên.
 
 	Không tự submit: chốt công là hành động khoá kỳ, phải do người dùng bấm sau khi nhìn dữ liệu."""
-	filters = {
-		"company": company,
-		"month": str(month),
-		"year": cint(year),
-		"docstatus": ["<", 2],
-		"department": department if department else ["is", "not set"],
-	}
-	existing = frappe.db.get_value("Monthly Attendance Sheet", filters, "name")
-	if existing:
-		return existing
+	only, excluded = employee_list(only_employees), employee_list(excluded_employees)
+	sort_by = sort_by or SORT_FULL_NAME
+	sheets = frappe.get_all(
+		SHEET,
+		filters={
+			"company": company,
+			"month": str(month),
+			"year": cint(year),
+			"docstatus": ["<", 2],
+			"department": department if department else ["is", "not set"],
+		},
+		fields=["name", "docstatus", "only_employees", "excluded_employees", "sort_by"],
+		order_by="creation desc",
+	)
+	for s in sheets:
+		s.partial = is_partial_sheet(s.only_employees, s.excluded_employees)
+
+	wanted = (set(only), set(excluded))
+	same = next(
+		(
+			s
+			for s in sheets
+			if (set(employee_list(s.only_employees)), set(employee_list(s.excluded_employees))) == wanted
+		),
+		None,
+	)
+	if same and (
+		same.docstatus == 1
+		or (employee_list(same.only_employees) == only and (same.sort_by or SORT_FULL_NAME) == sort_by)
+	):
+		return same.name
+	if not same:
+		signed_whole = next((s for s in sheets if s.docstatus == 1 and not s.partial), None)
+		if signed_whole:
+			return signed_whole.name
 
 	doc = frappe.get_doc(
 		{
-			"doctype": "Monthly Attendance Sheet",
+			"doctype": SHEET,
 			"company": company,
 			"month": str(month),
 			"year": cint(year),
 			"department": department or None,
 		}
 	)
-	doc.insert()
+	selection = {
+		"only_employees": "\n".join(only),
+		"excluded_employees": "\n".join(excluded),
+		"sort_by": sort_by,
+	}
+	doc.update(selection)
+	target = same or reusable_draft(sheets, doc)
+	if target:
+		doc = frappe.get_doc(SHEET, target.name)
+		doc.update(selection)
+	else:
+		doc.insert()
 	doc.populate_from_attendance()
 	doc.save()
 	return doc.name
+
+
+def reusable_draft(sheets: list, wanted_sheet) -> dict | None:
+	"""Bảng NHÁP cùng phạm vi được ghi danh sách mới lên thay vì dựng bảng thứ hai:
+
+	- bảng nháp cả phạm vi — nó vốn phủ mọi người trong phạm vi, và bảng một phần cũng không thể đứng
+	  cạnh nó (`check_duplicate`), nên đây là chỗ duy nhất để đặt danh sách mới;
+	- bảng nháp một phần CÓ NGƯỜI TRÙNG với danh sách mới — để nguyên thì bảng mới cũng không lưu được.
+
+	Bảng nháp của những người KHÁC (không trùng ai) thì để yên: ghi đè nó là âm thầm gạt họ khỏi bảng
+	mà người lập bảng ấy sắp ký."""
+	drafts = [s for s in sheets if s.docstatus == 0]
+	whole = next((s for s in drafts if not s.partial), None)
+	if whole or not drafts:
+		return whole
+	wanted = wanted_sheet.selected_employees()
+	members = sheet_members([s.name for s in drafts])
+	return next((s for s in drafts if members[s.name] & wanted), None)

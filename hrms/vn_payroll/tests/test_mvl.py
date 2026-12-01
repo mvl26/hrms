@@ -103,30 +103,10 @@ class TestMVLCore(unittest.TestCase):
 		self.assertEqual(r0.Q, 173_684)
 		self.assertGreater(r.Q, r0.Q)  # thưởng làm thuế tăng
 
-	def test_probation_to_official_mid_month_blends_coefficient(self):
-		# Thử việc đến hết ngày 15, chính thức từ 16: hệ số blend theo công mỗi giai đoạn.
-		# base 18tr, công chuẩn 22, làm đủ 22 (11 công thử việc @0.85 + 11 công chính thức @1.0).
-		r = compute_mvl(
-			MVLInput("Chính thức", 18_000_000, 0, 0, False, 0, 22, 22, probation_worked_days=11),
-			self.cfg,
-		)
-		# I = 18tr/22 x (0.85x11 + 1.0x11) = 18tr/22 x 20.35 = 16.650.000
-		self.assertEqual(r.I, _round(18_000_000 / 22 * (0.85 * 11 + 1.0 * 11)))
-		self.assertEqual(r.I, 16_650_000)
-
-	def test_probation_worked_zero_is_plain_official(self):
-		# không chuyển giữa kỳ (probation_worked_days=0) → hệ số 1.0 cho toàn bộ như chính thức thường
+	def test_official_full_attendance_pays_base(self):
+		# chính thức đi đủ công → hệ số 1.0, I = lương tháng (tháng chuyển thử việc giữa kỳ là 2 phiếu)
 		r = compute_mvl(MVLInput("Chính thức", 18_000_000, 0, 0, False, 0, 22, 22), self.cfg)
 		self.assertEqual(r.I, 18_000_000)
-
-	def test_probation_blend_capped_at_worked_days(self):
-		# probation_worked_days không được vượt số công thực (kẹp) — đi làm 10/22, cả 10 thuộc thử việc
-		r = compute_mvl(
-			MVLInput("Chính thức", 18_000_000, 0, 0, False, 0, 22, 10, probation_worked_days=15),
-			self.cfg,
-		)
-		# prob kẹp về 10 → I = 18tr/22 x 0.85x10
-		self.assertEqual(r.I, _round(18_000_000 / 22 * (0.85 * 10)))
 
 	def test_gross_type_raises_instead_of_silently_wrong(self):
 		# GROSS chưa hiện thực → phải nổ lỗi, KHÔNG được ra kết quả sai âm thầm (P/Q=0)

@@ -324,12 +324,19 @@ def download(
 		frappe.throw(_("Thiếu tháng/năm: đường xuất Excel này chỉ dùng cho báo cáo Bảng chấm công tháng."))
 	columns, data, _message = execute(filters)
 
-	# lọc theo dòng đang hiện trên màn hình TRƯỚC khi bỏ dòng chú thích cũ: chỉ số client gửi lên
-	# đánh trên `data` gốc, bỏ dòng trước thì lệch hết.
-	visible = frappe.parse_json(visible_idx) if visible_idx else None
-	if visible:
-		keep = set(visible)
-		data = [row for i, row in enumerate(data) if i in keep]
+	# Dòng ĐANG HIỆN trên màn hình, theo ĐÚNG thứ tự đang hiện (client gửi chỉ số trên `data` gốc, đã
+	# xếp theo cột người dùng bấm sắp xếp). Không gửi = chưa có bảng trên màn hình → lấy hết theo bộ lọc.
+	# Gửi `[]` = ô lọc đầu cột đã ẩn hết → file không có dòng nào, chứ không phải "lấy hết".
+	visible = frappe.parse_json(visible_idx) if visible_idx not in (None, "") else None
+	if visible is not None:
+		seen = set()
+		ordered = []
+		for i in visible:
+			i = cint(i)
+			if 0 <= i < len(data) and i not in seen:
+				seen.add(i)
+				ordered.append(data[i])
+		data = ordered
 
 	stream = BytesIO()
 	signatures = {"prepared_by": prepared_by, "approved_by": approved_by}

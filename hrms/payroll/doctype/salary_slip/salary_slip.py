@@ -49,6 +49,7 @@ from hrms.payroll.doctype.salary_slip.salary_slip_loan_utils import (
 	set_loan_repayment,
 )
 from hrms.payroll.utils import sanitize_expression
+from hrms.vn_payroll.probation_split import missing_assignment_hint, slip_segment
 
 # cache keys
 HOLIDAYS_BETWEEN_DATES = "holidays_between_dates"
@@ -814,14 +815,16 @@ class SalarySlip(TransactionBase):
 		)
 
 		if not self._salary_structure_assignment:
-			frappe.throw(
-				_(
-					"Please assign a Salary Structure for Employee {0} applicable from or before {1} first"
-				).format(
-					frappe.bold(self.employee_name),
-					frappe.bold(formatdate(self.actual_start_date)),
-				)
+			# Miyano: tên rỗng (phiếu Payroll Entry chưa kịp fetch) từng in ra "Employee None"; và khi
+			# nguyên nhân là bản phân bổ bắt đầu GIỮA kỳ thì nói luôn cách xử lý (probation_split).
+			message = _(
+				"Please assign a Salary Structure for Employee {0} applicable from or before {1} first"
+			).format(
+				frappe.bold(self.employee_name or self.employee),
+				frappe.bold(formatdate(self.actual_start_date)),
 			)
+			hint = missing_assignment_hint(self.employee, self.actual_start_date, self.end_date)
+			frappe.throw(f"{message}<br><br>{hint}" if hint else message)
 
 	def calculate_net_pay(self, skip_tax_breakup_computation: bool = False):
 		def set_gross_pay_and_base_gross_pay():
@@ -1332,6 +1335,11 @@ class SalarySlip(TransactionBase):
 		additional_salaries = get_additional_salaries(
 			self.employee, self.start_date, self.end_date, component_type
 		)
+		if slip_segment(self) == 0:
+			# Miyano: tháng tách 2 phiếu (thử việc / chính thức) — khoản định kỳ là mức THÁNG, chỉ trả
+			# một lần ở phiếu chính thức. ERPNext lấy khoản định kỳ theo `to_date >= end_date` nên để
+			# nguyên thì cả hai phiếu đều nhận.
+			additional_salaries = [d for d in additional_salaries if not d.is_recurring]
 
 		for additional_salary in additional_salaries:
 			self.update_component_row(

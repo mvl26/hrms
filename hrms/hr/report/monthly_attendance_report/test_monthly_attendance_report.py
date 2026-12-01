@@ -854,3 +854,119 @@ class TestDayKindsFromWorkSchedule(PerTestRollback, FrappeTestCase):
 		old = {getdate(r.holiday_date): ("rest" if r.weekly_off else "holiday") for r in rows}
 		for day, kind in self.kinds().items():
 			self.assertEqual(kind, old.get(day, "scheduled"), f"lệch ở ngày {day}")
+
+
+class TestEmployeeSelection(PerTestRollback, FrappeTestCase):
+	"""Chọn / bỏ / sắp xếp nhân viên — làm ở SERVER (`get_employees`) nên màn hình, Excel, Soát công và
+	Bảng Công Tháng cùng ra một danh sách, một thứ tự."""
+
+	def setUp(self):
+		from hrms.tests.vn_test_utils import selection_fixture
+
+		self.fx = selection_fixture()
+		self.ours = [self.fx.an, self.fx.binh, self.fx.dung, self.fx.duc]
+
+	def listed(self, **filters):
+		_cols, data, _msg = execute({"month": 3, "year": 2099, "company": self.fx.company, **filters})
+		return [r["employee"] for r in data if r["employee"] in self.ours]
+
+	def test_only_employees_limits_the_rows(self):
+		got = self.listed(only_employees=[self.fx.an, self.fx.binh])
+		self.assertEqual(set(got), {self.fx.an, self.fx.binh})
+
+	def test_only_employees_hides_everyone_else_on_the_site(self):
+		_cols, data, _msg = execute(
+			{"month": 3, "year": 2099, "company": self.fx.company, "only_employees": [self.fx.an]}
+		)
+		self.assertEqual([r["employee"] for r in data], [self.fx.an])
+
+	def test_excluded_employees_drop_out(self):
+		got = self.listed(department=self.fx.dept_a, excluded_employees=[self.fx.an])
+		self.assertEqual(got, [self.fx.duc])
+
+	def test_only_and_excluded_combine(self):
+		got = self.listed(
+			only_employees=[self.fx.an, self.fx.binh, self.fx.duc], excluded_employees=[self.fx.binh]
+		)
+		self.assertEqual(set(got), {self.fx.an, self.fx.duc})
+
+	def test_picking_someone_never_widens_the_department_scope(self):
+		got = self.listed(department=self.fx.dept_a, only_employees=[self.fx.an, self.fx.binh])
+		self.assertEqual(got, [self.fx.an], "người phòng B không được lọt vào bảng phòng A")
+
+	def test_default_order_is_full_name_as_before(self):
+		self.assertEqual(
+			self.listed(only_employees=self.ours),
+			[self.fx.duc, self.fx.binh, self.fx.dung, self.fx.an],
+		)
+
+	def test_sort_by_given_name_puts_d_before_dj(self):
+		self.assertEqual(
+			self.listed(only_employees=self.ours, sort_by="Tên"),
+			[self.fx.an, self.fx.binh, self.fx.dung, self.fx.duc],
+		)
+
+	def test_sort_by_department_then_full_name(self):
+		self.assertEqual(
+			self.listed(only_employees=self.ours, sort_by="Phòng ban"),
+			[self.fx.duc, self.fx.an, self.fx.binh, self.fx.dung],
+		)
+
+	def test_sort_by_employee_id(self):
+		self.assertEqual(self.listed(only_employees=self.ours, sort_by="Mã nhân viên"), sorted(self.ours))
+
+	def test_sort_by_the_order_people_were_picked(self):
+		picked = [self.fx.dung, self.fx.an, self.fx.duc, self.fx.binh]
+		self.assertEqual(self.listed(only_employees=picked, sort_by="Thứ tự đã chọn"), picked)
+
+	def test_picked_order_without_a_pick_list_keeps_full_name_order(self):
+		self.assertEqual(
+			self.listed(department=self.fx.dept_a, sort_by="Thứ tự đã chọn"), [self.fx.duc, self.fx.an]
+		)
+
+	def test_filters_arrive_as_json_or_one_id_per_line(self):
+		"""Desk gửi chuỗi JSON (form_dict / route_options), Bảng Công Tháng lưu mỗi dòng một mã."""
+		import json
+
+		pair = {self.fx.an, self.fx.binh}
+		self.assertEqual(set(self.listed(only_employees=json.dumps([self.fx.an, self.fx.binh]))), pair)
+		self.assertEqual(set(self.listed(only_employees=f"{self.fx.an}\n{self.fx.binh}\n")), pair)
+		self.assertEqual(
+			self.listed(only_employees=self.ours, excluded_employees=f"{self.fx.an}, {self.fx.binh}"),
+			[self.fx.duc, self.fx.dung],
+		)
+
+	def test_employee_picker_shows_names_and_follows_the_department(self):
+		from hrms.hr.report.monthly_attendance_report.monthly_attendance_report import employee_options
+
+		opts = employee_options(company=self.fx.company, department=self.fx.dept_a)
+		by_value = {o["value"]: o for o in opts}
+		self.assertEqual(set(by_value), {self.fx.an, self.fx.duc})
+		self.assertEqual(by_value[self.fx.an]["label"], "Trần Thị An")
+		self.assertIn(self.fx.an, by_value[self.fx.an]["description"])
+
+		# tìm theo họ tên (DB so không phân biệt dấu, nên "Dũng" cũng khớp "Dung" của người khác)
+		found = [o["value"] for o in employee_options(company=self.fx.company, txt="Phạm Dũng")]
+		self.assertEqual(found, [self.fx.dung])
+		found = [o["value"] for o in employee_options(company=self.fx.company, txt=self.fx.dung)]
+		self.assertIn(self.fx.dung, found)  # tìm theo mã NV (LIKE, nên "EMP-1" cũng khớp "HR-EMP-1")
+
+	def test_sort_options_are_one_list_for_every_screen(self):
+		"""Report JS, trang Soát công và trường `sort_by` của Bảng Công Tháng phải dùng đúng chuỗi này."""
+		import os
+
+		from hrms.hr.report.monthly_attendance_report.monthly_attendance_report import SORT_OPTIONS
+
+		self.assertEqual(SORT_OPTIONS, ("Họ và tên", "Tên", "Mã nhân viên", "Phòng ban", "Thứ tự đã chọn"))
+		meta_options = frappe.get_meta("Monthly Attendance Sheet").get_field("sort_by").options
+		self.assertEqual(tuple(meta_options.split("\n")), SORT_OPTIONS)
+
+		app = frappe.get_app_path("hrms")
+		for js in (
+			"hr/report/monthly_attendance_report/monthly_attendance_report.js",
+			"hr/page/attendance_review/attendance_review.js",
+		):
+			with open(os.path.join(app, js), encoding="utf-8") as f:
+				src = f.read()
+			for option in SORT_OPTIONS:
+				self.assertIn(f'"{option}"', src, f"{js} thiếu lựa chọn sắp xếp {option!r}")

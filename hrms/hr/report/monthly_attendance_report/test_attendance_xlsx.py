@@ -418,3 +418,61 @@ class TestAttendanceXlsx(PerTestRollback, FrappeTestCase):
 			groups, rows = legend_layout(n)
 			self.assertLessEqual(rows, MAX_LEGEND_ROWS)
 			self.assertGreaterEqual(groups * rows, n, "phải đủ chỗ cho mọi ký hiệu")
+
+
+class TestXlsxFollowsTheScreen(PerTestRollback, FrappeTestCase):
+	"""File Excel ra ĐÚNG danh sách và ĐÚNG thứ tự đang hiện trên màn hình."""
+
+	def setUp(self):
+		from hrms.tests.vn_test_utils import selection_fixture
+
+		self.fx = selection_fixture()
+		self.ours = [self.fx.an, self.fx.binh, self.fx.dung, self.fx.duc]
+		self.filters = {"month": 3, "year": 2099, "company": self.fx.company, "only_employees": self.ours}
+
+	def names_in_file(self, **kw) -> list[str]:
+		"""Cột tên (cột 2) của file `download` trả về, từ dòng dữ liệu đầu tiên tới dòng trống đầu tiên."""
+		from openpyxl import load_workbook
+
+		from hrms.hr.attendance_xlsx import download
+
+		response = frappe.local.response
+		try:
+			download(**kw)
+			ws = load_workbook(BytesIO(frappe.response["filecontent"])).active
+		finally:
+			frappe.local.response = response
+		names = []
+		for (cell,) in ws.iter_rows(min_col=2, max_col=2, min_row=FIRST_DATA_ROW):
+			if not cell.value:
+				break
+			names.append(cell.value)
+		return names
+
+	def name_of(self, emp):
+		return frappe.db.get_value("Employee", emp, "employee_name")
+
+	def test_rows_come_out_in_the_order_the_screen_shows(self):
+		# màn hình (mặc định họ tên): 0=duc 1=binh 2=dung 3=an — người dùng xếp ngược cột tên
+		got = self.names_in_file(
+			filters=frappe.as_json(self.filters), visible_idx=frappe.as_json([3, 2, 1, 0])
+		)
+		self.assertEqual(
+			got, [self.name_of(e) for e in (self.fx.an, self.fx.dung, self.fx.binh, self.fx.duc)]
+		)
+
+	def test_hiding_the_last_person_keeps_them_out_of_the_file(self):
+		"""Lỗi cũ: ẩn đúng MỘT người mà người đó đứng cuối → JS bù thêm chỉ số cuối, họ quay lại file."""
+		got = self.names_in_file(filters=frappe.as_json(self.filters), visible_idx=frappe.as_json([0, 1, 2]))
+		self.assertNotIn(self.name_of(self.fx.an), got)
+		self.assertEqual(len(got), 3)
+
+	def test_an_empty_screen_exports_no_rows(self):
+		self.assertEqual(
+			self.names_in_file(filters=frappe.as_json(self.filters), visible_idx=frappe.as_json([])), []
+		)
+
+	def test_without_visible_idx_the_file_follows_the_filters(self):
+		filters = {**self.filters, "excluded_employees": [self.fx.binh], "sort_by": "Tên"}
+		got = self.names_in_file(filters=frappe.as_json(filters))
+		self.assertEqual(got, [self.name_of(e) for e in (self.fx.an, self.fx.dung, self.fx.duc)])

@@ -187,24 +187,6 @@ class TestSalarySlipMVL(PerTestRollback, FrappeTestCase):
 		self.assertEqual(comp["Lương theo công"], 19_000_000)
 
 	@change_settings("Payroll Settings", {"payroll_based_on": "Attendance"})
-	def test_probation_to_official_mid_month_blends_salary(self):
-		# NV hết thử việc ngày 16 (Ngày chính thức = 2099-06-16) → hệ số blend theo công mỗi giai đoạn.
-		# NV giữ MỘT cấu trúc chính thức từ đầu kỳ (thoả ERPNext); phần thử việc suy từ ngày chính thức.
-		ensure_fiscal_year_2099()
-		ensure_mvl_defaults()
-		emp = make_employee("mvl_prob@codes.com", company=default_company())
-		frappe.db.set_value("Employee", emp, "final_confirmation_date", "2099-06-16")
-		make_ssa(emp, base=18_000_000, custom_salary_type="Chính thức")  # from 2099-06-01
-		mark_full_month(emp)  # chấm đủ 22 ngày làm việc (11 trước ngày chính thức, 11 từ ngày đó)
-		ss = make_slip(emp, salary_type="Chính thức")
-		comp = {r.salary_component: r.amount for r in ss.earnings}
-		# I blend = 18tr/22 x (0.85x11 công thử việc + 1.0x11 công chính thức) = 16.650.000
-		# KHÔNG phải 18tr (toàn chính thức) và KHÔNG phải 15.3tr (toàn thử việc)
-		self.assertEqual(comp["Lương theo công"], 16_650_000)
-		# hệ số E hiện trên phiếu là blend có trọng số: (0.85x11 + 1.0x11)/22 = 0.925
-		self.assertEqual(ss.custom_coefficient, 0.925)
-
-	@change_settings("Payroll Settings", {"payroll_based_on": "Attendance"})
 	def test_bonus_and_lunch_days_on_slip(self):
 		ensure_fiscal_year_2099()
 		ensure_mvl_defaults()

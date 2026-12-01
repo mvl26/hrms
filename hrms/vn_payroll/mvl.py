@@ -37,8 +37,6 @@ class MVLInput:
 	standard_days: float  # H7 — công chuẩn tháng
 	worked_days: float  # H — công thực tế (payment_days)
 	bonus: float = 0.0  # tiền thưởng (HR tự điền) — cộng vào thu nhập chịu thuế + thực lĩnh
-	probation_worked_days: float = 0.0  # công thuộc giai đoạn THỬ VIỆC (hệ số 0.85) khi chuyển thử
-	# việc → chính thức giữa kỳ; phần còn lại (worked_days - này) tính theo hệ số loại hiện tại. 0 = không chuyển.
 	is_resident: bool = True  # Bán thời gian: cư trú → khấu trừ 10% (O/0.9); không cư trú → 20% (O/0.8)
 
 
@@ -144,11 +142,8 @@ def compute_mvl(inp: MVLInput, cfg: MVLConfig) -> MVLResult:
 	if inp.salary_type in ("Khoán", "Chuyên gia"):
 		r.I = _round(inp.base)
 	else:
-		# Chuyển thử việc → chính thức GIỮA KỲ: công giai đoạn thử việc tính hệ số 0.85, phần còn lại
-		# theo hệ số loại hiện tại (chính thức 1.0). probation_worked_days = 0 → như thường (1 hệ số).
-		prob = min(max(inp.probation_worked_days, 0.0), inp.worked_days)
-		official = inp.worked_days - prob
-		r.I = _round(inp.base / inp.standard_days * (cfg.probation_coef * prob + e * official))
+		# Tháng chuyển thử việc → chính thức giữa kỳ là HAI phiếu (`probation_split`), mỗi phiếu một hệ số.
+		r.I = _round(inp.base / inp.standard_days * (e * inp.worked_days))
 
 	# Bước 2 — phụ cấp ăn (chỉ NET fulltime); Bước 3 — tổng thu nhập (+ tiền thưởng nếu có)
 	r.J = _round(inp.lunch_days * cfg.lunch_rate) if is_net_fulltime else 0.0

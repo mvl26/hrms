@@ -5,6 +5,8 @@
 
 frappe.ui.form.on("Monthly Attendance Sheet", {
 	refresh(frm) {
+		show_selection_headline(frm);
+
 		if (frm.doc.docstatus === 0) {
 			frm.add_custom_button(__("Lấy dữ liệu chấm công"), () => {
 				frm.call({
@@ -28,6 +30,7 @@ frappe.ui.form.on("Monthly Attendance Sheet", {
 					year: frm.doc.year,
 					company: frm.doc.company,
 					department: frm.doc.department,
+					...sheet_selection(frm),
 				};
 				frappe.set_route("attendance-review");
 			});
@@ -54,11 +57,43 @@ frappe.ui.form.on("Monthly Attendance Sheet", {
 				year: frm.doc.year,
 				company: frm.doc.company,
 				department: frm.doc.department,
+				...sheet_selection(frm),
 			};
 			frappe.set_route("query-report", "Monthly Attendance Report");
 		});
 	},
 });
+
+// Danh sách chọn/bỏ/xếp nhân viên của bảng — đi theo sang Soát công và báo cáo bảng công.
+function sheet_selection(frm) {
+	const ids = (v) =>
+		(v || "")
+			.split("\n")
+			.map((s) => s.trim())
+			.filter(Boolean);
+	return {
+		only_employees: ids(frm.doc.only_employees),
+		excluded_employees: ids(frm.doc.excluded_employees),
+		sort_by: frm.doc.sort_by || "Họ và tên",
+	};
+}
+
+// Bảng chốt MỘT PHẦN khoá kỳ khác bảng cả phòng — nói rõ ngay đầu form để người chốt khỏi nhầm.
+function show_selection_headline(frm) {
+	const { only_employees, excluded_employees } = sheet_selection(frm);
+	if (!only_employees.length && !excluded_employees.length) return;
+	const parts = [];
+	if (only_employees.length)
+		parts.push(__("chỉ gồm {0} nhân viên đã chọn", [only_employees.length]));
+	if (excluded_employees.length) parts.push(__("bỏ {0} nhân viên", [excluded_employees.length]));
+	frm.dashboard.set_headline(
+		__(
+			"Bảng này {0}. Khi chốt, chỉ những người có tên trong bảng bị khoá kỳ; người bị bỏ phải chốt ở một bảng khác.",
+			[parts.join(", ")],
+		),
+		"blue",
+	);
+}
 
 function run_payroll(frm) {
 	frm.call({

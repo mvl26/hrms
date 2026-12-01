@@ -15,6 +15,11 @@
   "from_date",
   "to_date",
   "prepared_by",
+  "section_break_selection",
+  "only_employees",
+  "col_break_selection",
+  "excluded_employees",
+  "sort_by",
   "section_break_emp",
   "employees",
   "section_break_more",
@@ -90,6 +95,38 @@
    "options": "User"
   },
   {
+   "collapsible": 1,
+   "collapsible_depends_on": "eval:doc.only_employees || doc.excluded_employees",
+   "fieldname": "section_break_selection",
+   "fieldtype": "Section Break",
+   "label": "Phạm vi nhân viên"
+  },
+  {
+   "description": "Mỗi dòng một mã nhân viên. Trống = mọi người trong phạm vi. Đặt từ báo cáo Bảng chấm công tháng (bộ lọc Nhân viên) rồi bấm Chốt công tháng.",
+   "fieldname": "only_employees",
+   "fieldtype": "Small Text",
+   "label": "Chỉ gồm nhân viên",
+   "read_only": 1
+  },
+  {
+   "fieldname": "col_break_selection",
+   "fieldtype": "Column Break"
+  },
+  {
+   "description": "Bảng có chọn/bỏ nhân viên chỉ khoá kỳ đúng những người có tên trong bảng.",
+   "fieldname": "excluded_employees",
+   "fieldtype": "Small Text",
+   "label": "Bỏ nhân viên",
+   "read_only": 1
+  },
+  {
+   "default": "Họ và tên",
+   "fieldname": "sort_by",
+   "fieldtype": "Select",
+   "label": "Sắp xếp",
+   "options": "Họ và tên\nTên\nMã nhân viên\nPhòng ban\nThứ tự đã chọn"
+  },
+  {
    "fieldname": "section_break_emp",
    "fieldtype": "Section Break",
    "label": "Chi tiết chấm công"
@@ -123,7 +160,7 @@
  "index_web_pages_for_search": 1,
  "is_submittable": 1,
  "links": [],
- "modified": "2026-07-08 00:00:00.000000",
+ "modified": "2026-12-01 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "HR",
  "name": "Monthly Attendance Sheet",

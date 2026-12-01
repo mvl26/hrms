@@ -117,6 +117,39 @@ class TestReviewGrid(PerTestRollback, FrappeTestCase):
 		self.assertEqual(row["attendance_names"][3], att.name)
 
 
+class TestReviewGridFollowsTheReportSelection(PerTestRollback, FrappeTestCase):
+	"""Soát công lấy đúng danh sách chọn/bỏ/xếp mang sang từ báo cáo (quyết định 2026-12-01)."""
+
+	def test_grid_lists_only_the_selected_people_in_the_chosen_order(self):
+		from hrms.hr.attendance_review import build_review_grid
+		from hrms.tests.vn_test_utils import selection_fixture
+
+		fx = selection_fixture()
+		grid = build_review_grid(
+			{
+				"month": "3",
+				"year": 2099,
+				"company": fx.company,
+				"department": fx.dept_a,
+				"only_employees": [fx.an, fx.duc, fx.binh],
+				"excluded_employees": [fx.duc],
+				"sort_by": "Tên",
+			}
+		)
+		self.assertEqual([r["employee"] for r in grid["rows"]], [fx.an])
+
+		grid = build_review_grid(
+			{
+				"month": "3",
+				"year": 2099,
+				"company": fx.company,
+				"only_employees": [fx.dung, fx.an, fx.binh],
+				"sort_by": "Tên",
+			}
+		)
+		self.assertEqual([r["employee"] for r in grid["rows"]], [fx.an, fx.binh, fx.dung])
+
+
 class TestApplyCorrection(PerTestRollback, FrappeTestCase):
 	@classmethod
 	def setUpClass(cls):
