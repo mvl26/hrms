@@ -141,6 +141,35 @@ class TestPayslipPrintFormat0926(PerTestRollback, FrappeTestCase):
 			self.assertIn(f'"{comp}"', html, comp)
 
 	@change_settings("Payroll Settings", {"payroll_based_on": "Attendance"})
+	def test_probation_payslip_prints_gross_policy(self):
+		# bảng lương 11/2026: thử việc = GROSS, thuế khấu trừ vào lương — phiếu không được nói
+		# "công ty nộp thay, KHÔNG trừ vào thực lĩnh" trong khi thực lĩnh đã trừ thuế
+		ensure_fiscal_year_2099()
+		ensure_mvl_defaults()
+		emp = make_employee("mvl_print_gross@codes.com", company=default_company())
+		make_ssa(emp, base=25_000_000, custom_salary_type="Thử việc")
+		mark_full_month(emp)
+		ss = make_slip(emp, salary_type="Thử việc")
+		ss.submit()
+		html = frappe.get_print("Salary Slip", ss.name, print_format="Phiếu lương MVL")
+		self.assertIn("GROSS", html)
+		self.assertIn("Thuế TNCN (Q) — khấu trừ vào lương", html)
+		self.assertNotIn("công ty nộp thay", html)
+
+	@change_settings("Payroll Settings", {"payroll_based_on": "Attendance"})
+	def test_official_payslip_still_prints_net_policy(self):
+		ensure_fiscal_year_2099()
+		ensure_mvl_defaults()
+		emp = make_employee("mvl_print_net@codes.com", company=default_company())
+		make_ssa(emp, base=10_000_000, custom_salary_type="Chính thức", custom_bhxh_salary=10_000_000)
+		mark_full_month(emp)
+		ss = make_slip(emp)
+		ss.submit()
+		html = frappe.get_print("Salary Slip", ss.name, print_format="Phiếu lương MVL")
+		self.assertIn("Thuế TNCN (Q) — công ty nộp thay", html)
+		self.assertNotIn("GROSS", html)
+
+	@change_settings("Payroll Settings", {"payroll_based_on": "Attendance"})
 	def test_payslip_prints_allowances_and_sums_rows(self):
 		ensure_fiscal_year_2099()
 		ensure_mvl_defaults()

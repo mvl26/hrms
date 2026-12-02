@@ -6,7 +6,7 @@ from frappe.tests.utils import FrappeTestCase, change_settings
 
 from erpnext.setup.doctype.employee.test_employee import make_employee
 
-from hrms.payroll.report.mvl_salary_register.mvl_salary_register import execute, get_columns
+from hrms.payroll.report.mvl_salary_register.mvl_salary_register import execute, get_columns, pay_mode
 from hrms.tests.isolation import PerTestRollback
 from hrms.tests.vn_test_utils import default_company
 from hrms.vn_payroll.setup_mvl import ensure_mvl_defaults
@@ -87,6 +87,13 @@ class TestBangLuongMVL(PerTestRollback, FrappeTestCase):
 		self.assertEqual(row["holiday_bonus"], 500_000)
 		self.assertEqual(row["work_i"] + row["lunch_j"] + row["holiday_bonus"], row["gross_k"])
 		self.assertGreaterEqual(data[-1]["holiday_bonus"], 500_000)
+
+	def test_probation_pay_mode_is_gross(self):
+		# `docs/Bang luong 11.xlsx`: thử việc = mã chính sách GROSS (NLĐ tự chịu thuế khấu trừ 10%);
+		# mọi loại còn lại công ty nộp thay → NET
+		self.assertEqual(pay_mode("Thử việc"), "GROSS")
+		for salary_type in ("Chính thức", "Bán thời gian", "Khoán", "Chuyên gia"):
+			self.assertEqual(pay_mode(salary_type), "NET", salary_type)
 
 	def test_columns_follow_template_09_2026(self):
 		# nhãn cột = nguyên văn hàng 8 của docs/Salary_template_clean.xlsx (cột A STT ↔ Mã NV trên màn hình)
