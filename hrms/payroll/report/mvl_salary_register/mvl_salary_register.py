@@ -12,6 +12,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, get_first_day, get_last_day, getdate
 
+from hrms.vn_payroll.mvl import TAX_WITHHELD_TYPES
 from hrms.vn_payroll.setup_mvl import STRUCTURE_NAMES
 
 # Nhãn dòng cuối bảng. Hằng số vì bộ xuất Excel (`hrms/vn_payroll/salary_xlsx.py`) in đậm đúng
@@ -69,7 +70,8 @@ def work_type(salary_type: str) -> str:
 
 
 def pay_mode(salary_type: str) -> str:
-	return "GROSS" if salary_type == "GROSS" else "NET"
+	# mã chính sách: thử việc tự chịu thuế khấu trừ → GROSS (bảng lương 11/2026); còn lại công ty nộp thay
+	return "GROSS" if salary_type == "GROSS" or salary_type in TAX_WITHHELD_TYPES else "NET"
 
 
 def get_data(filters):

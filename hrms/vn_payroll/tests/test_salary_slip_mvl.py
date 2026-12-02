@@ -233,12 +233,10 @@ class TestSalarySlipMVL(PerTestRollback, FrappeTestCase):
 		mark_full_month(emp)
 		ss = make_slip(emp, salary_type="Thử việc")
 		comp = {r.salary_component: r.amount for r in list(ss.earnings) + list(ss.deductions)}
-		tax = comp["Thuế TNCN (nộp thay)"]
 		# thử việc tự chịu thuế (mẫu 10/2026) và không BH → công ty không gánh chi phí nào
 		self.assertEqual(comp["Chi phí thuế & BHXH DN nộp thay"], 0)
-		self.assertEqual(
-			comp["Thu nhập chịu thuế kê khai"], comp["Tổng thu nhập"] + tax - comp["Phụ cấp ăn trưa"]
-		)
+		# mã chính sách GROSS: kê khai không cộng thuế (bảng lương 11/2026 ô Y19 = N - J)
+		self.assertEqual(comp["Thu nhập chịu thuế kê khai"], comp["Tổng thu nhập"] - comp["Phụ cấp ăn trưa"])
 
 	@change_settings("Payroll Settings", {"payroll_based_on": "Attendance"})
 	def test_probation_slip_withholds_flat_10pct_from_net_pay(self):
@@ -263,7 +261,7 @@ class TestSalarySlipMVL(PerTestRollback, FrappeTestCase):
 		self.assertEqual(tax_row.do_not_include_in_total, 0, "thuế là khoản trừ thật của thử việc")
 		# công ty không nộp thay → gương chi phí 0; bút toán: Nợ 6421 = thu nhập, Có 3335 = thuế, Có 334 = net
 		self.assertEqual(comp["Chi phí thuế & BHXH DN nộp thay"], 0)
-		self.assertEqual(comp["Thu nhập chịu thuế kê khai"], income - lunch + 2_125_000)
+		self.assertEqual(comp["Thu nhập chịu thuế kê khai"], income - lunch)  # GROSS: không cộng thuế
 
 	@change_settings("Payroll Settings", {"payroll_based_on": "Attendance"})
 	def test_official_slip_still_pays_tax_on_behalf(self):

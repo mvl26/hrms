@@ -208,8 +208,9 @@ class TestProbationFlatWithholding(unittest.TestCase):
 		self.assertEqual(r.Q, 2_028_409)
 		self.assertEqual(r.T, 20_334_091 - 2_028_409)  # NLĐ tự chịu thuế
 		self.assertEqual((r.R, r.S, r.X), (0, 0, 0))
-		# kê khai vẫn = tổng thu nhập - ăn trưa + BH + thuế (HR chốt)
-		self.assertEqual(r.U, 20_334_091 - 50_000 + 2_028_409)
+		# mã chính sách GROSS (bảng lương 11/2026 ô Y19 = N - J): kê khai = tổng thu nhập - ăn trưa,
+		# KHÔNG cộng thuế — thuế nằm sẵn trong thu nhập, NLĐ tự chịu
+		self.assertEqual(r.U, 20_334_091 - 50_000)
 
 	def test_row18_nguyen_binh_minh_below_threshold(self):
 		r = self.probation(7_000_000, 10, 10)
@@ -234,4 +235,15 @@ class TestProbationFlatWithholding(unittest.TestCase):
 		r = self.probation(25_000_000, 22, 0, register=True)
 		self.assertEqual((r.N, r.O, r.P), (15_500_000, 5_750_000, 5_750_000))
 		self.assertEqual((r.Q, r.T), (575_000, 21_250_000 - 575_000))
-		self.assertEqual(r.U, 21_250_000 + 575_000)
+		self.assertEqual(r.U, 21_250_000)
+
+	def test_t11_row19_nguyen_thi_thu_gross_policy(self):
+		# `docs/Bang luong 11.xlsx` dòng 19: thử việc = mã chính sách GROSS. F 25tr x E 0,85, đủ 21/21
+		# công, không ăn trưa, không đăng ký giảm trừ → S = R (không quy đổi), T = 10% x S,
+		# X (thực lĩnh) = N - T, Y (kê khai) = N - J.
+		inp = MVLInput("Thử việc", 25_000_000, 0, 0, False, 0, 21, 21)
+		r = compute_mvl(inp, self.cfg)
+		self.assertEqual((r.I, r.K, r.O, r.P), (21_250_000, 21_250_000, 21_250_000, 21_250_000))
+		self.assertEqual(r.Q, 2_125_000)
+		self.assertEqual(r.T, 19_125_000)
+		self.assertEqual(r.U, 21_250_000)

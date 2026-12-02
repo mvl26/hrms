@@ -52,7 +52,13 @@ gian. Kế hoạch triển khai: `docs/tasks/plan-miyano-payslip-types.md`. Quy�
   thử việc. Tick "Đăng ký giảm trừ" (NLĐ ký cam kết thu nhập dưới mức chịu thuế) → O vẫn trừ giảm trừ
   bản thân + người phụ thuộc như thường, nên thường ra Q = 0.
 - Ô T17 của file nhân 10% hai lần (ra 1%) — HR xác nhận nhầm; đúng là S17 = R17, T17 = S17 × 10%.
-- Kê khai U giữ công thức chung K + Q + S − J (HR chốt).
+- ~~Kê khai U giữ công thức chung K + Q + S − J~~ — thay bởi D7 bên dưới (2026-12-02).
+- **D7 — Thử việc là mã chính sách GROSS** (`docs/Bang luong 11.xlsx` dòng 19, HR 2026-12-02): cột
+  "Loại Hợp đồng (Status)" của bảng lương ghi **GROSS** (mọi loại khác NET); kê khai **U = K − J** (ô Y19 =
+  N − J) — thuế đã nằm trong thu nhập nên KHÔNG cộng Q; loại NET giữ U = K + Q + S − J. Thực lĩnh, thuế,
+  hạch toán không đổi (D6). Phiếu in ghi "(GROSS)" cạnh loại lương, dòng thuế "khấu trừ vào lương" và ghi
+  chú GROSS thay cho câu "công ty nộp thay". Ngưỡng 5tr của D6 giữ nguyên (ô T19 không có IF nhưng dòng
+  đó trên ngưỡng nên không mâu thuẫn).
 - Hạch toán: gương chi phí không gồm Q (công ty không chịu) → Nợ 6421 = K, Có 3335 = Q, Có 334 = K − Q.
 - Ngưỡng/tỷ lệ là `MVLConfig.probation_tax_threshold` / `probation_tax_rate` (5tr / 10%), chưa đưa ra
   Payroll Settings. Tháng chuyển thử việc → chính thức giữa kỳ: từ 2026-12-01 lập 2 phiếu thật
@@ -125,7 +131,7 @@ Trả `MVLResult(I, J, K, N, O, P, Q, R, S, T, U)`.
   - Parttime nước ngoài: Q = ROUND(P × 20%, 0).
   - Cam kết 08: Q = 0.
 - R = ROUND(G × 21.5%, 0); S = ROUND(G × 10.5%, 0) (G trống → 0).
-- T (thực lĩnh) = K (thử việc: K − Q); U (kê khai) = K + Q + S − J.
+- T (thực lĩnh) = K (thử việc: K − Q); U (kê khai) = K + Q + S − J (thử việc GROSS: K − J — D7).
 - **GROSS** (loại `GROSS`): bỏ gross-up, thuế tính thẳng trên (thu nhập − giảm trừ − BH NLĐ);
   T = GROSS − Q − S. (Ưu tiên thấp — Miyano hiện trả toàn NET.)
 

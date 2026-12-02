@@ -18,8 +18,9 @@ def _round(x) -> float:
 
 # Loại nhân sự NET toàn thời gian — có phụ cấp ăn trưa.
 NET_FULLTIME_TYPES = ("Chính thức", "Thử việc")
-# Loại người lao động TỰ CHỊU thuế: khấu trừ phẳng trên thu nhập (KHÔNG quy đổi NET→gross) và trừ
-# thẳng vào thực lĩnh, thay vì công ty nộp thay. Thử việc theo bảng lương 10/2026 dòng 17-19.
+# Loại người lao động TỰ CHỊU thuế = mã chính sách GROSS: khấu trừ phẳng trên thu nhập (KHÔNG quy đổi
+# NET→gross), trừ thẳng vào thực lĩnh thay vì công ty nộp thay, kê khai không cộng thuế. Thử việc theo
+# bảng lương 10/2026 dòng 17-19 + 11/2026 dòng 19.
 TAX_WITHHELD_TYPES = ("Thử việc",)
 # Loại DUY NHẤT đóng bảo hiểm bắt buộc (+ KPCĐ). Chặn ở đây chứ không dựa vào việc cấu trúc thiếu
 # component: thử việc có nhập Lương đóng BHXH thì R/S vẫn lọt vào U và vào gương chi phí (mẫu 09/2026 dòng 4).
@@ -193,6 +194,7 @@ def compute_mvl(inp: MVLInput, cfg: MVLConfig) -> MVLResult:
 		r.X = _round(inp.bhxh_salary * cfg.union_fee_rate)
 	# NET: công ty nộp thay → thực lĩnh = K. Thử việc tự chịu thuế → trừ Q vào thực lĩnh.
 	r.T = r.K - r.Q if withheld else r.K
-	# kê khai giữ một công thức cho mọi loại (HR chốt 2026-11-04, kể cả thử việc tự chịu thuế)
-	r.U = r.K + r.Q + r.S - r.J
+	# Kê khai. NET: thu nhập chịu thuế = thực nhận + phần công ty nộp thay (Q + S). Thử việc là mã chính
+	# sách GROSS (bảng lương 11/2026 ô Y19 = N - J): thuế đã nằm trong thu nhập, KHÔNG cộng thêm.
+	r.U = r.K - r.J if withheld else r.K + r.Q + r.S - r.J
 	return r
