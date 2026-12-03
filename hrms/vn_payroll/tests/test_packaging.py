@@ -187,5 +187,8 @@ class TestPayslipPrintFormat0926(PerTestRollback, FrappeTestCase):
 		html = frappe.get_print("Salary Slip", ss.name, print_format="Phiếu lương MVL")
 		self.assertIn("Hỗ trợ điện thoại", html)
 		self.assertNotIn("Hỗ trợ xăng xe", html)  # = 0 → ẩn
-		self.assertIn("2.234.000" if "2.234.000" in html else "2,234,000", html)  # 1tr gõ tay + 1.234tr AS
+		# 1tr gõ tay + 1.234tr AS = 2.234.000, định dạng y như macro `m(v)` của bản in: cách nhóm số tuỳ
+		# site (miyano "2.234.000", site CI _Test Company INR "22,34,000.00")
+		bonus = frappe.format_value(2_234_000, {"fieldtype": "Currency", "options": "currency"})
+		self.assertIn(f'<td class="num">{bonus}</td>', html)
 		self.assertIn("KPCĐ", html)
