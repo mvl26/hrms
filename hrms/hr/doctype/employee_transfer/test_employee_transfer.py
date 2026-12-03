@@ -2,6 +2,7 @@ import frappe
 from frappe.tests.utils import FrappeTestCase, change_settings
 from frappe.utils import add_days, getdate
 
+from erpnext.setup.doctype.department.department import get_abbreviated_name
 from erpnext.setup.doctype.employee.test_employee import make_employee
 
 
@@ -62,6 +63,9 @@ class TestEmployeeTransfer(FrappeTestCase):
 		self.assertEqual(frappe.get_value("Employee", transfer.employee, "status"), "Left")
 
 	def test_employee_history(self):
+		create_department("Accounts", "Test Company")
+		create_department("Management", "Test Company")
+
 		employee = make_employee(
 			"employee4@transfers.com",
 			company="Test Company",
@@ -116,6 +120,22 @@ def create_company():
 				"country": "India",
 			}
 		).insert()
+
+
+def create_department(department_name: str, company: str) -> str:
+	"""Tạo phòng ban `<tên> - <viết tắt công ty>` nếu chưa có, trả về tên.
+
+	Upstream dựa vào việc ERPNext tự gieo bộ phòng ban tiếng Anh (`Accounts - TC`,
+	`Management - TC`…) khi tạo công ty. ERPNext của Miyano đã thay bộ đó bằng danh mục tiếng
+	Việt (`P. Kế toán tài chính - TC`, `Ban lãnh đạo - TC`…, xem `erpnext/setup/department_catalog.py`),
+	nên test phải tự tạo phòng ban mình dùng.
+	"""
+	name = get_abbreviated_name(department_name, company)
+	if not frappe.db.exists("Department", name):
+		frappe.get_doc(
+			{"doctype": "Department", "department_name": department_name, "company": company}
+		).insert()
+	return name
 
 
 def create_employee_transfer(employee):

@@ -14,19 +14,23 @@ from hrms.tests.test_utils import create_company, create_department, create_empl
 class TestBulkSalaryStructureAssignment(FrappeTestCase):
 	def setUp(self):
 		create_company()
-		create_department("Accounts")
+		# Dùng đúng tên `create_department` trả về (`Accounts - _TC`). Upstream ghi cứng "Accounts" —
+		# tên không hậu tố đó chỉ tồn tại vì ERPNext gốc gieo bộ phòng ban tiếng Anh cho `_Test Company`
+		# lúc chạy setup wizard; ERPNext của Miyano gieo danh mục tiếng Việt nên "Accounts" không có,
+		# SSA (lấy `department` từ nhân viên) vỡ LinkValidationError.
+		self.department = create_department("Accounts")
 		self.grade = create_employee_grade("Test Grade")
 
 		# employee grade with default base pay 50000
 		self.emp1 = make_employee(
-			"employee1@bssa.com", company="_Test Company", department="Accounts", grade="Test Grade"
+			"employee1@bssa.com", company="_Test Company", department=self.department, grade="Test Grade"
 		)
-		self.emp2 = make_employee("employee2@bssa.com", company="_Test Company", department="Accounts")
-		self.emp3 = make_employee("employee3@bssa.com", company="_Test Company", department="Accounts")
+		self.emp2 = make_employee("employee2@bssa.com", company="_Test Company", department=self.department)
+		self.emp3 = make_employee("employee3@bssa.com", company="_Test Company", department=self.department)
 		# no department
 		self.emp4 = make_employee("employee4@bssa.com", company="_Test Company")
 		# different domain in employee_name
-		self.emp5 = make_employee("employee5@test.com", company="_Test Company", department="Accounts")
+		self.emp5 = make_employee("employee5@test.com", company="_Test Company", department=self.department)
 
 	def tearDown(self):
 		frappe.db.rollback()
@@ -40,7 +44,7 @@ class TestBulkSalaryStructureAssignment(FrappeTestCase):
 		args = {
 			"doctype": "Bulk Salary Structure Assignment",
 			"from_date": today,
-			"department": "Accounts",
+			"department": self.department,
 		}
 		bulk_assignment = BulkSalaryStructureAssignment(args)
 

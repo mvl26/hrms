@@ -638,9 +638,21 @@ class TestExpenseClaim(FrappeTestCase):
 
 	def test_company_department_validation(self):
 		# validate company and department
+		# Upstream dùng sẵn `Accounts - _TC2` mà ERPNext gieo khi tạo công ty; ERPNext của Miyano gieo
+		# danh mục phòng ban tiếng Việt thay bộ tiếng Anh, nên tự tạo phòng ban của `_Test Company 2`.
+		department = "Accounts - _TC2"
+		if not frappe.db.exists("Department", department):
+			department = (
+				frappe.get_doc(
+					{"doctype": "Department", "department_name": "Accounts", "company": "_Test Company 2"}
+				)
+				.insert()
+				.name
+			)
+
 		expense_claim = frappe.new_doc("Expense Claim")
 		expense_claim.company = "_Test Company 3"
-		expense_claim.department = "Accounts - _TC2"
+		expense_claim.department = department
 		self.assertRaises(MismatchError, expense_claim.save)
 
 	def test_self_expense_approval(self):

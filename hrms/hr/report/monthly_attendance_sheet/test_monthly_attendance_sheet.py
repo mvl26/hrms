@@ -491,6 +491,14 @@ def get_leave_application(employee):
 	year_start = getdate(get_year_start(previous_month_first))
 	year_end = getdate(get_year_ending(previous_month_first))
 
+	# File test ở report/ nên runner không tự tạo test record (chỉ làm cho doctype/), và file này có
+	# thể chạy đầu tiên trong một build — đừng trông vào module khác đã tạo `_Test Leave Type`.
+	# Thuộc tính khớp `leave_type/test_records.json`.
+	if not frappe.db.exists("Leave Type", "_Test Leave Type"):
+		frappe.get_doc(
+			{"doctype": "Leave Type", "leave_type_name": "_Test Leave Type", "include_holiday": 1}
+		).insert()
+
 	make_allocation_record(employee=employee, from_date=year_start, to_date=year_end)
 
 	from_date = previous_month_first.replace(day=7)
