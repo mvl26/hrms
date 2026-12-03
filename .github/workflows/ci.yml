@@ -24,11 +24,12 @@ env:
     # version-15 chứ không phải nhánh feature đang chạy, để CI không phụ thuộc mục tiêu di động.
     ERPNEXT_REPO: https://github.com/mvl26/erpnext
     ERPNEXT_BRANCH: version-15
-    # frappe cung phai khop production: bench chay 15.112.0, con nhanh version-15 tren GitHub nay
-    # da la 15.116.1 va them chan `distinct(...)` trong db_query -> erpnext 15.83.0 cua Miyano vo
-    # o Repost Allowed Types. Ghim dung ban dang deploy. NHO NANG khi nang frappe tren bench.
+    # frappe cung phai khop production: ghim DUNG tag dang deploy, khong dung nhanh version-15 (di
+    # dong - tung them chan `distinct(...)` trong db_query lam erpnext cua Miyano vo o Repost Allowed
+    # Types). Bench nang len 15.126.1 (HEAD 2e9ecdc, 2026-11-10) nen CI nang theo (truoc: 15.112.0).
+    # NHO NANG khi nang frappe tren bench: `bench version` -> tag tuong ung.
     FRAPPE_REPO: https://github.com/frappe/frappe
-    FRAPPE_BRANCH: v15.112.0
+    FRAPPE_BRANCH: v15.126.1
 
 concurrency:
   # Truoc day ghim cung "develop" nen PR nham nhanh khac van dung chung mot nhom huy.
