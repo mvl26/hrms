@@ -126,6 +126,9 @@ def get_data(filters):
 	data, totals = [], frappe._dict()
 	for s in slips:
 		row = frappe._dict(
+			# không phải cột: khoá của dòng. Màn hình gửi thứ tự dòng đang xem (đã lọc/xếp) bằng khoá
+			# này để file xuất ra đúng danh sách đang xem (`salary_xlsx.apply_view`)
+			salary_slip=s.name,
 			employee=s.employee,
 			employee_name=s.employee_name,
 			work_type=work_type(s.custom_salary_type),
