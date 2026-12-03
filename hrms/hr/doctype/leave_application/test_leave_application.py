@@ -744,16 +744,16 @@ class TestLeaveApplication(FrappeTestCase):
 		# days: within the limit, weekends do not count toward it
 		thursday = add_days(date, -11)
 		frappe.get_doc(
-			dict(
-				doctype="Leave Application",
-				employee=employee.name,
-				leave_type=leave_type.name,
-				description="_Test Reason",
-				from_date=thursday,
-				to_date=add_days(thursday, 4),
-				company="_Test Company",
-				status="Approved",
-			)
+			{
+				"doctype": "Leave Application",
+				"employee": employee.name,
+				"leave_type": leave_type.name,
+				"description": "_Test Reason",
+				"from_date": thursday,
+				"to_date": add_days(thursday, 4),
+				"company": "_Test Company",
+				"status": "Approved",
+			}
 		).insert()
 
 	@set_holiday_list("_Test Holiday List", "_Test Company")
@@ -776,28 +776,28 @@ class TestLeaveApplication(FrappeTestCase):
 
 		# before: T2 28/01 -> CN 03/02 = T2, T3, T4, T5 (T6 01/02 là lễ) = 4 days
 		frappe.get_doc(
-			dict(
-				doctype="Leave Application",
-				employee=employee.name,
-				leave_type=leave_type.name,
-				from_date="2013-01-28",
-				to_date="2013-02-03",
-				company="_Test Company",
-				status="Approved",
-			)
+			{
+				"doctype": "Leave Application",
+				"employee": employee.name,
+				"leave_type": leave_type.name,
+				"from_date": "2013-01-28",
+				"to_date": "2013-02-03",
+				"company": "_Test Company",
+				"status": "Approved",
+			}
 		).insert()
 
 		# after: T4 06/02 -> T3 12/02 = T4, T5, T6, T2, T3 = 5 days
 		frappe.get_doc(
-			dict(
-				doctype="Leave Application",
-				employee=employee.name,
-				leave_type=leave_type.name,
-				from_date="2013-02-06",
-				to_date="2013-02-12",
-				company="_Test Company",
-				status="Approved",
-			)
+			{
+				"doctype": "Leave Application",
+				"employee": employee.name,
+				"leave_type": leave_type.name,
+				"from_date": "2013-02-06",
+				"to_date": "2013-02-12",
+				"company": "_Test Company",
+				"status": "Approved",
+			}
 		).insert()
 
 		# current: T2 04/02 -> T3 05/02 = 2 days
