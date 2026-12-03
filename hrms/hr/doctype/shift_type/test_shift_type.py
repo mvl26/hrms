@@ -1,3 +1,4 @@
+import calendar
 from datetime import datetime, timedelta
 
 import frappe
@@ -402,18 +403,21 @@ class TestShiftType(FrappeTestCase):
 		self.assertIsNone(attendance)
 
 	def test_mark_absent_for_dates_with_no_attendance(self):
+		# Miyano: vắng chỉ chấm trên NGÀY LÀM VIỆC của lịch tuần (ca không khai lịch -> lịch mặc định
+		# công ty, T2-T6 trên site CI), không chấm T7/CN dù ngày đó vẫn nằm trong phân ca. "Hôm nay" neo
+		# vào thứ Ba để khoảng xử lý luôn là T5 -> T2, bắc qua đúng một cuối tuần, mọi ngày CI chạy.
 		employee = make_employee("test_employee_checkin@example.com", company="_Test Company")
-		today = getdate()
+		today = weekday_on_or_before(getdate(), calendar.TUESDAY)
 		shift_type = setup_shift_type(
 			shift_type="Test Absent with no Attendance",
 			process_attendance_after=add_days(today, -6),
 			last_sync_of_checkin=f"{today} 15:00:00",
 		)
-		# single day assignment
+		# single day assignment (thứ Năm)
 		date1 = add_days(today, -5)
 		make_shift_assignment(shift_type.name, employee, date1, date1)
 
-		# assignment without end date
+		# assignment without end date (từ thứ Sáu, phủ qua T7/CN)
 		date2 = add_days(today, -4)
 		make_shift_assignment(shift_type.name, employee, date2)
 
@@ -421,24 +425,27 @@ class TestShiftType(FrappeTestCase):
 		yesterday = add_days(today, -1)
 
 		# absentees are auto-marked one day after shift actual end to wait for any manual attendance records
-		# so all days should be marked as absent except today
-		absent_records = frappe.get_all(
+		# so all WORKING days are marked absent except today: T5, T6 and T2 — T7/CN are rest days
+		absent_dates = frappe.get_all(
 			"Attendance",
 			{
 				"attendance_date": ["between", [date1, yesterday]],
 				"employee": employee,
 				"status": "Absent",
 			},
+			pluck="attendance_date",
 		)
-		self.assertEqual(len(absent_records), 5)
+		self.assertEqual(sorted(absent_dates), [date1, date2, yesterday])
 		todays_attendance = frappe.db.get_value(
 			"Attendance", {"attendance_date": today, "employee": employee}
 		)
 		self.assertIsNone(todays_attendance)
 
 	def test_mark_absent_for_dates_with_no_attendance_for_midnight_shift(self):
+		# "Hôm nay" neo vào thứ Năm: phân ca thứ hai rơi đúng thứ Bảy (ngoài lịch tuần T2-T6) nên
+		# Miyano không chấm vắng ngày đó; các phân ca còn lại rơi vào ngày làm việc.
 		employee = make_employee("test_employee_checkin@example.com", company="_Test Company")
-		today = getdate()
+		today = weekday_on_or_before(getdate(), calendar.THURSDAY)
 		shift_type = setup_shift_type(
 			shift_type="Test Absent with no Attendance",
 			start_time="15:00:00",
@@ -447,15 +454,15 @@ class TestShiftType(FrappeTestCase):
 			allow_check_out_after_shift_end_time=120,
 			last_sync_of_checkin=f"{today} 15:00:00",
 		)
-		# single day assignment
+		# single day assignment (thứ Năm tuần trước)
 		date1 = add_days(today, -7)
 		make_shift_assignment(shift_type.name, employee, date1, date1)
 
-		# assignment after a gap
+		# assignment after a gap (thứ Bảy — ngoài lịch tuần)
 		date2 = add_days(today, -5)
 		make_shift_assignment(shift_type.name, employee, date2, date2)
 
-		# assignment without end date
+		# assignment without end date (từ thứ Hai)
 		date3 = add_days(today, -3)
 		make_shift_assignment(shift_type.name, employee, date3)
 
@@ -470,7 +477,8 @@ class TestShiftType(FrappeTestCase):
 			},
 		)
 
-		self.assertEqual(len(absent_records), 5)
+		# T5 (phân ca 1) + T2, T3, T4 (phân ca không hạn); thứ Bảy của phân ca 2 không bị chấm vắng
+		self.assertEqual(len(absent_records), 4)
 		# absent for first assignment
 		self.assertEqual(
 			frappe.db.get_value(
@@ -487,14 +495,12 @@ class TestShiftType(FrappeTestCase):
 				{"attendance_date": add_days(date1, 1), "shift": shift_type.name, "employee": employee},
 			)
 		)
-		# absent for second assignment
-		self.assertEqual(
+		# Miyano: second assignment falls on a Saturday, outside the work schedule -> not marked absent
+		self.assertIsNone(
 			frappe.db.get_value(
 				"Attendance",
 				{"attendance_date": date2, "shift": shift_type.name, "employee": employee},
-				"status",
-			),
-			"Absent",
+			)
 		)
 		# no attendance for day after second assignment
 		self.assertIsNone(
@@ -665,7 +671,11 @@ class TestShiftType(FrappeTestCase):
 		self.assertIsNone(attendance)
 
 	def test_get_start_and_end_dates(self):
-		date = getdate()
+		# Miyano chỉ chấm vắng NGÀY LÀM VIỆC (lịch tuần T2-T6 trên site CI). Neo vào thứ Hai để ngày nghỉ
+		# việc (date - 5) luôn là thứ Tư: rơi vào T7/CN thì nó không bị chấm vắng dù nằm trong kỳ, và
+		# test đỏ tuỳ hôm nay là thứ mấy. Ngày sau đó (thứ Năm) cũng là ngày làm việc, nên kiểm "không
+		# chấm sau ngày nghỉ việc" mới thật sự kiểm được điều gì.
+		date = weekday_on_or_before(getdate(), calendar.MONDAY)
 
 		doj = add_days(date, -30)
 		relieving_date = add_days(date, -5)
@@ -679,7 +689,8 @@ class TestShiftType(FrappeTestCase):
 			shift_type="Test Absent with no Attendance", process_attendance_after=add_days(doj, 2)
 		)
 
-		make_shift_assignment(shift_type.name, employee, add_days(date, -25))
+		assignment_start = add_days(date, -25)
+		make_shift_assignment(shift_type.name, employee, assignment_start)
 
 		shift_type.process_auto_attendance()
 
@@ -698,6 +709,16 @@ class TestShiftType(FrappeTestCase):
 			"Attendance", {"attendance_date": add_days(relieving_date, 1), "employee": employee}, "name"
 		)
 		self.assertIsNone(attendance)
+
+		# within [shift assignment start, Relieving Date] only Mon-Fri are marked absent. Expected days
+		# are counted with date.weekday() rather than via work_schedule, the code under test.
+		absent_dates = frappe.get_all(
+			"Attendance", {"employee": employee, "status": "Absent"}, pluck="attendance_date"
+		)
+		window = (
+			assignment_start + timedelta(days=i) for i in range((relieving_date - assignment_start).days + 1)
+		)
+		self.assertEqual(sorted(absent_dates), [d for d in window if d.weekday() < calendar.SATURDAY])
 
 	def test_skip_auto_attendance_for_duplicate_record(self):
 		# Skip auto attendance in case of duplicate attendance record
@@ -928,6 +949,17 @@ class TestShiftType(FrappeTestCase):
 			}
 		)
 		self.assertRaises(frappe.ValidationError, shift_type.save)
+
+
+def weekday_on_or_before(day, weekday: int):
+	"""Ngày gần nhất KHÔNG SAU `day` rơi đúng thứ `weekday` (`calendar.MONDAY` ... `calendar.SUNDAY`).
+
+	Lịch tuần quyết định ngày nào bị chấm vắng, nên kịch bản neo vào "hôm nay" ra kết quả khác nhau
+	tuỳ hôm nay là thứ mấy — CI chạy hằng ngày sẽ đỏ/xanh theo lịch. Neo vào một thứ cố định thì kịch
+	bản và con số kỳ vọng giống hệt nhau mọi ngày, mà ngày vẫn ở gần hiện tại (trong 6 ngày qua).
+	"""
+	day = getdate(day)
+	return add_days(day, -((day.weekday() - weekday) % 7))
 
 
 def setup_shift_type(**args):

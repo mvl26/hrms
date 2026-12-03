@@ -1,3 +1,5 @@
+import calendar
+
 import frappe
 from frappe.permissions import clear_user_permissions_for_doctype
 from frappe.tests.utils import FrappeTestCase
@@ -614,7 +616,9 @@ class TestLeaveApplication(FrappeTestCase):
 			dict(leave_type_name="Test Leave Type", doctype="Leave Type", max_leaves_allowed=5)
 		).insert()
 
-		date = add_days(nowdate(), -7)
+		# Miyano đếm ngày phép theo lịch tuần (T2-T6 trên site CI): T7/CN không trừ phép. Neo vào thứ Năm
+		# để hai đơn có số ngày cố định mọi ngày CI chạy: T5 -> T7 = 2 ngày, rồi T2 -> T6 = 5 ngày.
+		date = weekday_on_or_before(add_days(nowdate(), -7), calendar.THURSDAY)
 
 		allocate_leaves(employee, leave_period, leave_type.name, 5)
 
@@ -632,7 +636,9 @@ class TestLeaveApplication(FrappeTestCase):
 			)
 		)
 		leave_application.submit()
+		self.assertEqual(leave_application.total_leave_days, 2)
 
+		# 5 working days against the 3 left of the allocation
 		leave_application = frappe.get_doc(
 			dict(
 				doctype="Leave Application",
@@ -712,7 +718,9 @@ class TestLeaveApplication(FrappeTestCase):
 			)
 		).insert()
 
-		date = add_days(nowdate(), -7)
+		# Miyano đếm ngày liên tục theo lịch tuần (T2-T6 trên site CI). Neo vào thứ Hai: T2 -> T6 là 5
+		# ngày làm việc, vượt giới hạn 3 bất kể hôm nay là thứ mấy.
+		date = weekday_on_or_before(add_days(nowdate(), -7), calendar.MONDAY)
 
 		allocate_leaves(employee, leave_period, leave_type.name, 10)
 
@@ -732,6 +740,22 @@ class TestLeaveApplication(FrappeTestCase):
 
 		self.assertRaises(frappe.ValidationError, leave_application.insert)
 
+		# ... while 5 calendar days spanning a weekend (T5 -> T2 of the week before) are only 3 working
+		# days: within the limit, weekends do not count toward it
+		thursday = add_days(date, -11)
+		frappe.get_doc(
+			dict(
+				doctype="Leave Application",
+				employee=employee.name,
+				leave_type=leave_type.name,
+				description="_Test Reason",
+				from_date=thursday,
+				to_date=add_days(thursday, 4),
+				company="_Test Company",
+				status="Approved",
+			)
+		).insert()
+
 	@set_holiday_list("_Test Holiday List", "_Test Company")
 	def test_max_consecutive_leaves_across_leave_applications(self):
 		employee = get_employee()
@@ -746,33 +770,37 @@ class TestLeaveApplication(FrappeTestCase):
 			employee=employee.name, leave_type=leave_type.name, from_date="2013-01-01", to_date="2013-12-31"
 		)
 
-		# before
+		# Miyano đếm ngày liên tục theo lịch tuần (T2-T6) trừ ngày lễ, không đếm ngày lịch. `_Test Holiday
+		# List` có lễ 2013-02-01 (T6). Chuỗi cũ 30/01 -> 10/02 chỉ còn 7 ngày làm việc, nên chuỗi được nới
+		# ra 28/01 -> 12/02 để vẫn là 11 ngày làm việc liên tục > 10.
+
+		# before: T2 28/01 -> CN 03/02 = T2, T3, T4, T5 (T6 01/02 là lễ) = 4 days
 		frappe.get_doc(
 			dict(
 				doctype="Leave Application",
 				employee=employee.name,
 				leave_type=leave_type.name,
-				from_date="2013-01-30",
+				from_date="2013-01-28",
 				to_date="2013-02-03",
 				company="_Test Company",
 				status="Approved",
 			)
 		).insert()
 
-		# after
+		# after: T4 06/02 -> T3 12/02 = T4, T5, T6, T2, T3 = 5 days
 		frappe.get_doc(
 			dict(
 				doctype="Leave Application",
 				employee=employee.name,
 				leave_type=leave_type.name,
 				from_date="2013-02-06",
-				to_date="2013-02-10",
+				to_date="2013-02-12",
 				company="_Test Company",
 				status="Approved",
 			)
 		).insert()
 
-		# current
+		# current: T2 04/02 -> T3 05/02 = 2 days
 		from_date = getdate("2013-02-04")
 		to_date = getdate("2013-02-05")
 		leave_application = frappe.get_doc(
@@ -787,7 +815,7 @@ class TestLeaveApplication(FrappeTestCase):
 			)
 		)
 
-		# 11 consecutive leaves
+		# 4 + 2 + 5 = 11 consecutive working days
 		self.assertRaises(frappe.ValidationError, leave_application.insert)
 
 	def test_leave_balance_near_allocaton_expiry(self):
@@ -1469,6 +1497,16 @@ def make_allocation_record(
 
 def get_employee():
 	return frappe.get_doc("Employee", "_T-Employee-00001")
+
+
+def weekday_on_or_before(day, weekday: int):
+	"""Ngày gần nhất KHÔNG SAU `day` rơi đúng thứ `weekday` (`calendar.MONDAY` ... `calendar.SUNDAY`).
+
+	Số ngày của một đơn nghỉ phụ thuộc đơn bắc qua mấy ngày cuối tuần, nên kịch bản neo vào "hôm nay"
+	ra số ngày khác nhau tuỳ hôm nay là thứ mấy. Neo vào một thứ cố định thì giống hệt nhau mọi ngày.
+	"""
+	day = getdate(day)
+	return add_days(day, -((day.weekday() - weekday) % 7))
 
 
 def set_leave_approver():

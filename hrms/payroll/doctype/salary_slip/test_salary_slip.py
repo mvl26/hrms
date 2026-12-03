@@ -1,4 +1,3 @@
-import calendar
 import random
 
 import frappe
@@ -44,7 +43,7 @@ from hrms.payroll.doctype.salary_slip.salary_slip import (
 )
 from hrms.payroll.doctype.salary_slip.salary_slip_loan_utils import if_lending_app_installed
 from hrms.payroll.doctype.salary_structure.salary_structure import make_salary_slip
-from hrms.tests.test_utils import get_email_by_subject, get_first_sunday
+from hrms.tests.test_utils import add_date_to_holiday_list, get_email_by_subject, get_first_sunday
 
 
 class TestSalarySlip(FrappeTestCase):
@@ -117,7 +116,7 @@ class TestSalarySlip(FrappeTestCase):
 		"Payroll Settings", {"payroll_based_on": "Attendance", "daily_wages_fraction_for_half_day": 0.75}
 	)
 	def test_payment_days_based_on_attendance(self):
-		no_of_days = get_no_of_days()
+		scheduled_days = get_scheduled_days_in_month()
 
 		emp_id = make_employee("test_payment_days_based_on_attendance@salary.com")
 		frappe.db.set_value("Employee", emp_id, {"relieving_date": None, "status": "Active"})
@@ -126,6 +125,7 @@ class TestSalarySlip(FrappeTestCase):
 
 		first_sunday = get_first_sunday()
 
+		# Chủ nhật = ngày nghỉ tuần (ngoài lịch T2-T6) → bản ghi ở đó không bị trừ
 		mark_attendance(emp_id, first_sunday, "Absent", ignore_validate=True)  # invalid lwp
 		mark_attendance(
 			emp_id, add_days(first_sunday, 1), "Absent", ignore_validate=True
@@ -165,15 +165,12 @@ class TestSalarySlip(FrappeTestCase):
 		self.assertEqual(ss.leave_without_pay, 1.25)
 		self.assertEqual(ss.absent_days, 1)
 
-		days_in_month = no_of_days[0]
-		no_of_holidays = no_of_days[1]
-
-		self.assertEqual(ss.payment_days, days_in_month - no_of_holidays - 2.25)
+		# công chuẩn = ngày T2-T6 của tháng (không phải số ngày - Chủ nhật)
+		self.assertEqual(ss.total_working_days, scheduled_days)
+		self.assertEqual(ss.payment_days, scheduled_days - 2.25)
 
 		# Gross pay calculation based on attendances
-		gross_pay = 78000 - (
-			(78000 / (days_in_month - no_of_holidays)) * flt(ss.leave_without_pay + ss.absent_days)
-		)
+		gross_pay = 78000 - ((78000 / scheduled_days) * flt(ss.leave_without_pay + ss.absent_days))
 
 		self.assertEqual(rounded(ss.gross_pay), rounded(gross_pay))
 
@@ -186,7 +183,7 @@ class TestSalarySlip(FrappeTestCase):
 		},
 	)
 	def test_payment_days_considering_half_days_unmarked_as_absent(self):
-		no_of_days = get_no_of_days()
+		scheduled_days = get_scheduled_days_in_month()
 
 		emp_id = make_employee("test_payment_days_based_on_attendance1@salary.com")
 
@@ -211,9 +208,11 @@ class TestSalarySlip(FrappeTestCase):
 		mark_attendance(
 			emp_id, add_days(first_sunday, 5), "On Leave", leave_type="Casual Leave", ignore_validate=True
 		)  # invalid lwp, full present
+		# Miyano: thứ Bảy (first_sunday + 6) là ngày nghỉ tuần theo lịch T2-T6, bản ghi ở đó bị bỏ
+		# qua — nên ca nửa ngày không lương đặt sang thứ Hai tuần sau để vẫn là ngày làm việc.
 		mark_attendance(
 			emp_id,
-			add_days(first_sunday, 6),
+			add_days(first_sunday, 8),
 			"Half Day",
 			leave_type="Leave Without Pay",
 			ignore_validate=True,
@@ -225,19 +224,16 @@ class TestSalarySlip(FrappeTestCase):
 			"Monthly",
 			"Test Payment Based On Attendence",
 		)
-		days_in_month = no_of_days[0]
-		no_of_holidays = no_of_days[1]
 		# from half lwp
 		self.assertEqual(ss.leave_without_pay, 0.5)
-		# 1 + 0.5 + 0.5 + 1 + 1 + 0.5
-		self.assertEqual(ss.absent_days, (days_in_month - no_of_holidays - 4.5))
+		# ngày T2-T6 không chấm công (công chuẩn - 6 ngày đã chấm) + 3 nửa ngày vắng
+		self.assertEqual(ss.absent_days, (scheduled_days - 4.5))
 
+		self.assertEqual(ss.total_working_days, scheduled_days)
 		self.assertEqual(ss.payment_days, 4)
 
 		# Gross pay calculation based on attendances
-		gross_pay = 78000 - (
-			(78000 / (days_in_month - no_of_holidays)) * flt(ss.leave_without_pay + ss.absent_days)
-		)
+		gross_pay = 78000 - ((78000 / scheduled_days) * flt(ss.leave_without_pay + ss.absent_days))
 		# half day (when absent) from checkins is considered as 0.5 lwp but half day (absent) from leave application is considered as absent
 		self.assertEqual(rounded(ss.gross_pay), rounded(gross_pay))
 
@@ -250,7 +246,7 @@ class TestSalarySlip(FrappeTestCase):
 		},
 	)
 	def test_payment_days_considering_half_days_unmarked_as_present(self):
-		no_of_days = get_no_of_days()
+		scheduled_days = get_scheduled_days_in_month()
 
 		emp_id = make_employee("test_payment_days_based_on_attendance2@salary.com")
 
@@ -275,9 +271,10 @@ class TestSalarySlip(FrappeTestCase):
 		mark_attendance(
 			emp_id, add_days(first_sunday, 5), "On Leave", leave_type="Casual Leave", ignore_validate=True
 		)  # invalid lwp, full present
+		# Miyano: thứ Bảy là ngày nghỉ tuần (lịch T2-T6) → đặt sang thứ Hai tuần sau, xem test trên
 		mark_attendance(
 			emp_id,
-			add_days(first_sunday, 6),
+			add_days(first_sunday, 8),
 			"Half Day",
 			leave_type="Leave Without Pay",
 			ignore_validate=True,
@@ -289,20 +286,18 @@ class TestSalarySlip(FrappeTestCase):
 			"Monthly",
 			"Test Payment Based On Attendence",
 		)
-		days_in_month = no_of_days[0]
-		no_of_holidays = no_of_days[1]
 		# from half lwp
 		self.assertEqual(ss.leave_without_pay, 0.5)
 
+		# 1 ngày vắng + 3 nửa ngày vắng
 		self.assertEqual(ss.absent_days, 2.5)
 
 		# total payment days = total working days - lwp - absent days
-		self.assertEqual(ss.payment_days, days_in_month - no_of_holidays - 0.5 - 2.5)
+		self.assertEqual(ss.total_working_days, scheduled_days)
+		self.assertEqual(ss.payment_days, scheduled_days - 0.5 - 2.5)
 
 		# Gross pay calculation based on attendances
-		gross_pay = 78000 - (
-			(78000 / (days_in_month - no_of_holidays)) * flt(ss.leave_without_pay + ss.absent_days)
-		)
+		gross_pay = 78000 - ((78000 / scheduled_days) * flt(ss.leave_without_pay + ss.absent_days))
 		# half day (when absent) from checkins is considered as 0.5 lwp but half day (absent) from leave application is considered as absent
 		self.assertEqual(rounded(ss.gross_pay), rounded(gross_pay))
 
@@ -315,12 +310,15 @@ class TestSalarySlip(FrappeTestCase):
 		},
 	)
 	def test_payment_days_for_mid_joinee_including_holidays(self):
-		no_of_days = get_no_of_days()
+		# Miyano: cờ `include_holidays_in_total_working_days` không đổi công chuẩn — luôn là ngày theo
+		# lịch tuần (T2-T6); ngày công được trả là ngày T2-T6 trong khoảng đang làm việc.
+		scheduled_days = get_scheduled_days_in_month()
 		month_start_date, month_end_date = get_first_day(nowdate()), get_last_day(nowdate())
 
 		new_emp_id = make_employee("test_payment_days_based_on_joining_date@salary.com")
 		joining_date, relieving_date = add_days(month_start_date, 3), add_days(month_end_date, -5)
 
+		# chấm Present cả T7/CN: đi làm ngày nghỉ tuần không cộng thêm ngày công
 		for days in range(date_diff(month_end_date, month_start_date) + 1):
 			date = add_days(month_start_date, days)
 			mark_attendance(new_emp_id, date, "Present", ignore_validate=True)
@@ -337,7 +335,8 @@ class TestSalarySlip(FrappeTestCase):
 			"Monthly",
 			"Test Payment Based On Attendence",
 		)
-		self.assertEqual(new_ss.payment_days, no_of_days[0] - 5)
+		self.assertEqual(new_ss.total_working_days, scheduled_days)
+		self.assertEqual(new_ss.payment_days, count_mon_to_fri(month_start_date, relieving_date))
 
 		# Case 2: joining in mid month
 		frappe.db.set_value(
@@ -352,7 +351,8 @@ class TestSalarySlip(FrappeTestCase):
 			"Monthly",
 			"Test Payment Based On Attendence",
 		)
-		self.assertEqual(new_ss.payment_days, no_of_days[0] - 3)
+		self.assertEqual(new_ss.total_working_days, scheduled_days)
+		self.assertEqual(new_ss.payment_days, count_mon_to_fri(joining_date, month_end_date))
 
 		# Case 3: joining and relieving in mid-month
 		frappe.db.set_value(
@@ -368,8 +368,8 @@ class TestSalarySlip(FrappeTestCase):
 			"Test Payment Based On Attendence",
 		)
 
-		self.assertEqual(new_ss.total_working_days, no_of_days[0])
-		self.assertEqual(new_ss.payment_days, no_of_days[0] - 8)
+		self.assertEqual(new_ss.total_working_days, scheduled_days)
+		self.assertEqual(new_ss.payment_days, count_mon_to_fri(joining_date, relieving_date))
 
 	@change_settings(
 		"Payroll Settings",
@@ -381,9 +381,8 @@ class TestSalarySlip(FrappeTestCase):
 	)
 	def test_payment_days_for_mid_joinee_including_holidays_and_unmarked_days(self):
 		# tests mid month joining and relieving along with unmarked days
-		from erpnext.setup.doctype.holiday_list.holiday_list import is_holiday
-
-		no_of_days = get_no_of_days()
+		# Miyano: T7/CN để trống (ngày nghỉ tuần) không được tính là vắng dù "unmarked = Absent"
+		scheduled_days = get_scheduled_days_in_month()
 		month_start_date, month_end_date = get_first_day(nowdate()), get_last_day(nowdate())
 
 		new_emp_id = make_employee("test_payment_days_based_on_joining_date@salary.com")
@@ -391,7 +390,7 @@ class TestSalarySlip(FrappeTestCase):
 
 		for days in range(date_diff(relieving_date, joining_date) + 1):
 			date = add_days(joining_date, days)
-			if not is_holiday("Salary Slip Test Holiday List", date):
+			if is_mon_to_fri(date):
 				mark_attendance(new_emp_id, date, "Present", ignore_validate=True)
 
 		frappe.db.set_value(
@@ -406,8 +405,9 @@ class TestSalarySlip(FrappeTestCase):
 			"Test Payment Based On Attendence",
 		)
 
-		self.assertEqual(new_ss.total_working_days, no_of_days[0])
-		self.assertEqual(new_ss.payment_days, no_of_days[0] - 8)
+		self.assertEqual(new_ss.total_working_days, scheduled_days)
+		self.assertEqual(new_ss.absent_days, 0)
+		self.assertEqual(new_ss.payment_days, count_mon_to_fri(joining_date, relieving_date))
 
 	@change_settings(
 		"Payroll Settings",
@@ -418,9 +418,9 @@ class TestSalarySlip(FrappeTestCase):
 		},
 	)
 	def test_payment_days_for_mid_joinee_excluding_holidays(self):
-		from erpnext.setup.doctype.holiday_list.holiday_list import is_holiday
-
-		no_of_days = get_no_of_days()
+		# Miyano: tắt cờ cũng ra đúng công chuẩn như bật — ngày nghỉ tuần luôn nằm ngoài, ngày lễ
+		# luôn nằm trong (`salary_slip_hook.set_working_days`)
+		scheduled_days = get_scheduled_days_in_month()
 		month_start_date, month_end_date = get_first_day(nowdate()), get_last_day(nowdate())
 
 		new_emp_id = make_employee("test_payment_days_based_on_joining_date@salary.com")
@@ -431,14 +431,10 @@ class TestSalarySlip(FrappeTestCase):
 			{"date_of_joining": joining_date, "relieving_date": relieving_date, "status": "Left"},
 		)
 
-		holidays = 0
-
 		for days in range(date_diff(relieving_date, joining_date) + 1):
 			date = add_days(joining_date, days)
-			if not is_holiday("Salary Slip Test Holiday List", date):
+			if is_mon_to_fri(date):
 				mark_attendance(new_emp_id, date, "Present", ignore_validate=True)
-			else:
-				holidays += 1
 
 		new_ss = make_employee_salary_slip(
 			new_emp_id,
@@ -446,12 +442,13 @@ class TestSalarySlip(FrappeTestCase):
 			"Test Payment Based On Attendence",
 		)
 
-		self.assertEqual(new_ss.total_working_days, no_of_days[0] - no_of_days[1])
-		self.assertEqual(new_ss.payment_days, no_of_days[0] - holidays - 8)
+		self.assertEqual(new_ss.total_working_days, scheduled_days)
+		self.assertEqual(new_ss.absent_days, 0)
+		self.assertEqual(new_ss.payment_days, count_mon_to_fri(joining_date, relieving_date))
 
 	@change_settings("Payroll Settings", {"payroll_based_on": "Leave"})
 	def test_payment_days_based_on_leave_application(self):
-		no_of_days = get_no_of_days()
+		scheduled_days = get_scheduled_days_in_month()
 
 		emp_id = make_employee("test_payment_days_based_on_leave_application@salary.com")
 		frappe.db.set_value("Employee", emp_id, {"relieving_date": None, "status": "Active"})
@@ -493,14 +490,17 @@ class TestSalarySlip(FrappeTestCase):
 
 		self.assertEqual(ss.leave_without_pay, 3.75)
 
-		days_in_month = no_of_days[0]
-		no_of_holidays = no_of_days[1]
+		self.assertEqual(ss.total_working_days, scheduled_days)
+		self.assertEqual(ss.payment_days, scheduled_days - 3.75)
 
-		self.assertEqual(ss.payment_days, days_in_month - no_of_holidays - 3.75)
-
-	@change_settings("Payroll Settings", {"payroll_based_on": "Leave"})
+	@change_settings(
+		"Payroll Settings", {"payroll_based_on": "Leave", "include_holidays_in_total_working_days": 0}
+	)
 	def test_payment_days_calculation_for_lwp_on_month_boundaries(self):
-		"""Tests LWP calculation leave applications created on month boundaries"""
+		"""Tests LWP calculation leave applications created on month boundaries
+
+		Miyano (lịch T2-T6): ngày nghỉ không lương rơi vào T7/CN không bị trừ. Tháng 7/2024 bắt đầu
+		thứ Hai, có 23 ngày T2-T6."""
 		holiday_list = make_holiday_list(
 			"Test Holiday List",
 			"2024-01-01",
@@ -511,15 +511,17 @@ class TestSalarySlip(FrappeTestCase):
 		)
 
 		make_leave_application(emp_id, "2024-06-28", "2024-07-03", "Leave Without Pay")  # 3 days in July
-		make_leave_application(emp_id, "2024-07-10", "2024-07-13", "Leave Without Pay")  # 4 days in July
+		# 10-12/07 (T4-T6) bị trừ; 13/07 là thứ Bảy — ngày nghỉ tuần
+		make_leave_application(emp_id, "2024-07-10", "2024-07-13", "Leave Without Pay")  # 3 days in July
 		make_leave_application(emp_id, "2024-07-28", "2024-08-05", "Leave Without Pay")  # 3 days in July
 
 		ss = make_employee_salary_slip(
 			emp_id, "Monthly", "Test Payment Based On Leave Application", "2024-07-01"
 		)
 
-		self.assertEqual(ss.leave_without_pay, 10)
-		self.assertEqual(ss.payment_days, 17)
+		self.assertEqual(ss.leave_without_pay, 9)
+		self.assertEqual(ss.total_working_days, 23)
+		self.assertEqual(ss.payment_days, 23 - 9)
 
 	@change_settings("Payroll Settings", {"payroll_based_on": "Attendance"})
 	def test_payment_days_in_salary_slip_based_on_timesheet(self):
@@ -547,11 +549,10 @@ class TestSalarySlip(FrappeTestCase):
 		salary_slip.submit()
 		salary_slip.reload()
 
-		no_of_days = get_no_of_days()
-		days_in_month = no_of_days[0]
-		no_of_holidays = no_of_days[1]
+		scheduled_days = get_scheduled_days_in_month()
 
-		self.assertEqual(salary_slip.payment_days, days_in_month - no_of_holidays - 1)
+		self.assertEqual(salary_slip.total_working_days, scheduled_days)
+		self.assertEqual(salary_slip.payment_days, scheduled_days - 1)
 
 		# component calculation based on attendance (payment days)
 		amount, precision = None, None
@@ -614,12 +615,16 @@ class TestSalarySlip(FrappeTestCase):
 
 	@change_settings("Payroll Settings", {"include_holidays_in_total_working_days": 1})
 	def test_salary_slip_with_holidays_included(self):
-		no_of_days = get_no_of_days()
+		# Miyano: "holiday" = NGÀY LỄ (Holiday List chỉ còn ngày lễ); ngày lễ hưởng nguyên lương nên
+		# nằm trong công chuẩn. T7/CN là ngày nghỉ tuần — ngoài công chuẩn dù cờ bật.
+		scheduled_days = get_scheduled_days_in_month()
 		emp_id = make_employee(
 			"test_salary_slip_with_holidays_included@salary.com",
 			relieving_date=None,
 			status="Active",
 		)
+		# một ngày lễ rơi vào thứ Hai (ngày trong lịch tuần)
+		add_date_to_holiday_list(add_days(get_first_sunday(), 1), "Salary Slip Test Holiday List")
 
 		ss = make_employee_salary_slip(
 			emp_id,
@@ -627,20 +632,23 @@ class TestSalarySlip(FrappeTestCase):
 			"Test Salary Slip With Holidays Included",
 		)
 
-		self.assertEqual(ss.total_working_days, no_of_days[0])
-		self.assertEqual(ss.payment_days, no_of_days[0])
+		self.assertEqual(ss.total_working_days, scheduled_days)
+		self.assertEqual(ss.payment_days, scheduled_days)
 		self.assertEqual(ss.earnings[0].amount, 50000)
 		self.assertEqual(ss.earnings[1].amount, 3000)
 		self.assertEqual(ss.gross_pay, 78000)
 
 	@change_settings("Payroll Settings", {"include_holidays_in_total_working_days": 0})
 	def test_salary_slip_with_holidays_excluded(self):
-		no_of_days = get_no_of_days()
+		# Miyano: tắt cờ KHÔNG đẩy ngày lễ ra khỏi công chuẩn (HR chốt 2026-08-04: công chuẩn = ngày đi
+		# làm + nghỉ lễ + nghỉ có lương) — `set_working_days` đặt cùng một con số với khi bật cờ.
+		scheduled_days = get_scheduled_days_in_month()
 		emp_id = make_employee(
 			"test_salary_slip_with_holidays_excluded@salary.com",
 			relieving_date=None,
 			status="Active",
 		)
+		add_date_to_holiday_list(add_days(get_first_sunday(), 1), "Salary Slip Test Holiday List")
 
 		ss = make_employee_salary_slip(
 			emp_id,
@@ -648,8 +656,8 @@ class TestSalarySlip(FrappeTestCase):
 			"Test Salary Slip With Holidays Excluded",
 		)
 
-		self.assertEqual(ss.total_working_days, no_of_days[0] - no_of_days[1])
-		self.assertEqual(ss.payment_days, no_of_days[0] - no_of_days[1])
+		self.assertEqual(ss.total_working_days, scheduled_days)
+		self.assertEqual(ss.payment_days, scheduled_days)
 		self.assertEqual(ss.earnings[0].amount, 50000)
 		self.assertEqual(ss.earnings[0].default_amount, 50000)
 		self.assertEqual(ss.earnings[1].amount, 3000)
@@ -665,16 +673,21 @@ class TestSalarySlip(FrappeTestCase):
 		},
 	)
 	def test_consider_marked_attendance_on_holidays(self):
-		no_of_days = get_no_of_days()
+		# Miyano: cờ chỉ còn quyết định NGÀY NGHỈ TUẦN (T7/CN). Vắng ghi trên NGÀY LỄ luôn bị trừ, vì
+		# ngày lễ nằm trong công chuẩn (`SalarySlip.get_rest_days_for_employee`, 2026-12-03).
+		scheduled_days = get_scheduled_days_in_month()
 		emp_id = make_employee(
 			"test_salary_slip_with_holidays_included@salary.com",
 			relieving_date=None,
 			status="Active",
 		)
 
-		# mark absent on holiday
+		# mark absent on holiday: Chủ nhật (nghỉ tuần) và một ngày lễ rơi vào thứ Hai
 		first_sunday = get_first_sunday(for_date=getdate())
+		public_holiday = add_days(first_sunday, 1)
+		add_date_to_holiday_list(public_holiday, "Salary Slip Test Holiday List")
 		mark_attendance(emp_id, first_sunday, "Absent", ignore_validate=True)
+		mark_attendance(emp_id, public_holiday, "Absent", ignore_validate=True)
 
 		ss = make_employee_salary_slip(
 			emp_id,
@@ -682,14 +695,16 @@ class TestSalarySlip(FrappeTestCase):
 			"Test Salary Slip With Holidays Included",
 		)
 
-		self.assertEqual(ss.total_working_days, no_of_days[0])
-		# deduct 1 day for absent on holiday
-		self.assertEqual(ss.payment_days, no_of_days[0] - 1)
+		self.assertEqual(ss.total_working_days, scheduled_days)
+		# deduct both: absent on the weekly rest day (flag on) and on the public holiday
+		self.assertEqual(ss.payment_days, scheduled_days - 2)
 
 		# disable consider marked attendance on holidays
 		frappe.db.set_single_value("Payroll Settings", "consider_marked_attendance_on_holidays", 0)
 		ss.save()
-		self.assertEqual(ss.total_working_days, no_of_days[0])
+		self.assertEqual(ss.total_working_days, scheduled_days)
+		# absent on Sunday is ignored again; absent on the public holiday is still deducted
+		self.assertEqual(ss.payment_days, scheduled_days - 1)
 
 	@change_settings(
 		"Payroll Settings",
@@ -701,11 +716,11 @@ class TestSalarySlip(FrappeTestCase):
 		},
 	)
 	def test_consider_marked_attendance_on_holidays_with_unmarked_attendance(self):
-		from erpnext.setup.doctype.holiday_list.holiday_list import is_holiday
-
-		no_of_days = get_no_of_days()
+		scheduled_days = get_scheduled_days_in_month()
 		month_start_date, month_end_date = get_first_day(nowdate()), get_last_day(nowdate())
 		joining_date = add_days(month_start_date, 3)
+		# Miyano: ngày được trả lương = ngày T2-T6 từ ngày vào làm (trước đó không phải công của người này)
+		employed_days = count_mon_to_fri(joining_date, month_end_date)
 
 		emp_id = make_employee(
 			"test_salary_slip_with_holidays_included1@salary.com",
@@ -714,12 +729,13 @@ class TestSalarySlip(FrappeTestCase):
 			relieving_date=None,
 		)
 
+		# T7/CN để trống: ngày nghỉ tuần không chấm thì không phải "unmarked"
 		for days in range(date_diff(month_end_date, joining_date) + 1):
 			date = add_days(joining_date, days)
-			if not is_holiday("Salary Slip Test Holiday List", date):
+			if is_mon_to_fri(date):
 				mark_attendance(emp_id, date, "Present", ignore_validate=True)
 
-		# mark absent on holiday
+		# mark absent on holiday (Chủ nhật — ngày nghỉ tuần)
 		first_sunday = get_first_sunday(for_date=joining_date, find_after_for_date=True)
 		mark_attendance(emp_id, first_sunday, "Absent", ignore_validate=True)
 
@@ -732,16 +748,16 @@ class TestSalarySlip(FrappeTestCase):
 			"Test Salary Slip With Holidays Included",
 		)
 
-		self.assertEqual(ss.total_working_days, no_of_days[0])
-		# no_of_days - absent on holiday - period before DOJ - 1 unmarked attendance
-		self.assertEqual(ss.payment_days, no_of_days[0] - 1 - 3 - 1)
+		self.assertEqual(ss.total_working_days, scheduled_days)
+		# employed days - absent on holiday - 1 unmarked attendance
+		self.assertEqual(ss.payment_days, employed_days - 1 - 1)
 
 		# disable consider marked attendance on holidays
 		frappe.db.set_single_value("Payroll Settings", "consider_marked_attendance_on_holidays", 0)
 		ss.save()
-		self.assertEqual(ss.total_working_days, no_of_days[0])
-		# no_of_days - period before DOJ
-		self.assertEqual(ss.payment_days, no_of_days[0] - 3 - 1)
+		self.assertEqual(ss.total_working_days, scheduled_days)
+		# employed days - 1 unmarked attendance
+		self.assertEqual(ss.payment_days, employed_days - 1)
 
 	@change_settings(
 		"Payroll Settings",
@@ -753,11 +769,10 @@ class TestSalarySlip(FrappeTestCase):
 		},
 	)
 	def test_consider_marked_attendance_on_holidays_with_half_day_on_holiday(self):
-		from erpnext.setup.doctype.holiday_list.holiday_list import is_holiday
-
-		no_of_days = get_no_of_days()
+		scheduled_days = get_scheduled_days_in_month()
 		month_start_date, month_end_date = get_first_day(nowdate()), get_last_day(nowdate())
 		joining_date = add_days(month_start_date, 3)
+		employed_days = count_mon_to_fri(joining_date, month_end_date)
 
 		emp_id = make_employee(
 			"test_salary_slip_with_holidays_included1@salary.com",
@@ -768,10 +783,10 @@ class TestSalarySlip(FrappeTestCase):
 
 		for days in range(date_diff(month_end_date, joining_date) + 1):
 			date = add_days(joining_date, days)
-			if not is_holiday("Salary Slip Test Holiday List", date):
+			if is_mon_to_fri(date):
 				mark_attendance(emp_id, date, "Present", ignore_validate=True)
 
-		# mark half day on holiday
+		# mark half day on holiday (Chủ nhật — ngày nghỉ tuần)
 		first_sunday = get_first_sunday(for_date=joining_date, find_after_for_date=True)
 		mark_attendance(
 			emp_id,
@@ -787,16 +802,16 @@ class TestSalarySlip(FrappeTestCase):
 			"Test Salary Slip With Holidays Included",
 		)
 
-		self.assertEqual(ss.total_working_days, no_of_days[0])
-		# no_of_days - period before DOJ
-		self.assertEqual(ss.payment_days, no_of_days[0] - 3)
+		self.assertEqual(ss.total_working_days, scheduled_days)
+		# employed days only — the half day on the weekly rest day is ignored
+		self.assertEqual(ss.payment_days, employed_days)
 
 		# enable consider marked attendance on holidays
 		frappe.db.set_single_value("Payroll Settings", "consider_marked_attendance_on_holidays", 1)
 		ss.save()
-		self.assertEqual(ss.total_working_days, no_of_days[0])
-		# no_of_days - period before DOJ - 0.5 LWP on holiday (half day present)
-		self.assertEqual(ss.payment_days, no_of_days[0] - 3 - 0.5)
+		self.assertEqual(ss.total_working_days, scheduled_days)
+		# employed days - 0.5 LWP on holiday (half day present)
+		self.assertEqual(ss.payment_days, employed_days - 0.5)
 
 	@change_settings("Payroll Settings", {"include_holidays_in_total_working_days": 1})
 	def test_payment_days(self):
@@ -804,7 +819,10 @@ class TestSalarySlip(FrappeTestCase):
 			create_salary_structure_assignment,
 		)
 
-		no_of_days = get_no_of_days()
+		# Miyano: công chuẩn = ngày T2-T6 của cả tháng dù cờ bật; ngày được trả = ngày T2-T6 trong
+		# khoảng đang làm việc (ngày vào làm / nghỉ việc có thể rơi T7/CN)
+		scheduled_days = get_scheduled_days_in_month()
+		month_start_date, month_end_date = get_first_day(nowdate()), get_last_day(nowdate())
 
 		# set joinng date in the same month
 		emp_id = make_employee("test_payment_days@salary.com")
@@ -830,8 +848,8 @@ class TestSalarySlip(FrappeTestCase):
 		salary_structure = "Test Payment Days"
 		ss = make_employee_salary_slip(emp_id, "Monthly", salary_structure)
 
-		self.assertEqual(ss.total_working_days, no_of_days[0])
-		self.assertEqual(ss.payment_days, (no_of_days[0] - getdate(date_of_joining).day + 1))
+		self.assertEqual(ss.total_working_days, scheduled_days)
+		self.assertEqual(ss.payment_days, count_mon_to_fri(date_of_joining, month_end_date))
 
 		# set relieving date in the same month
 		frappe.db.set_value(
@@ -851,8 +869,8 @@ class TestSalarySlip(FrappeTestCase):
 		ss.reload()
 		ss.save()
 
-		self.assertEqual(ss.total_working_days, no_of_days[0])
-		self.assertEqual(ss.payment_days, getdate(relieving_date).day)
+		self.assertEqual(ss.total_working_days, scheduled_days)
+		self.assertEqual(ss.payment_days, count_mon_to_fri(month_start_date, relieving_date))
 
 		frappe.db.set_value(
 			"Employee",
@@ -1993,13 +2011,25 @@ def make_income_tax_components():
 	make_salary_component(tax_components, False, company_list=[])
 
 
-def get_no_of_days():
-	no_of_days_in_month = calendar.monthrange(getdate(nowdate()).year, getdate(nowdate()).month)
-	no_of_holidays_in_month = len(
-		[1 for i in calendar.monthcalendar(getdate(nowdate()).year, getdate(nowdate()).month) if i[6] != 0]
-	)
+# Miyano tách lịch tuần khỏi Holiday List (docs/spec/work-schedule-and-holiday-separation.md):
+# `salary_slip_hook.set_working_days` ĐẶT công chuẩn = số ngày theo lịch tuần, KỂ CẢ ngày lễ, bất kể
+# `include_holidays_in_total_working_days`; ngày nghỉ tuần không bao giờ vào công chuẩn. Site test khai
+# lịch tuần mặc định T2-T6 (`hrms.tests.test_utils.set_work_calendar_defaults`). Đếm ĐỘC LẬP bằng
+# `weekday()` thay vì gọi `work_schedule` — lấy chính hàm đang kiểm làm đáp án là test tự khẳng định nó.
+# (Thay `get_no_of_days()` của upstream = số ngày - số Chủ nhật, giả định tuần làm 6 ngày.)
+def is_mon_to_fri(date) -> bool:
+	return getdate(date).weekday() < 5
 
-	return [no_of_days_in_month[1], no_of_holidays_in_month]
+
+def count_mon_to_fri(from_date, to_date) -> int:
+	"""Số ngày T2-T6 trong [from_date, to_date], tính cả hai đầu."""
+	start = getdate(from_date)
+	return sum(1 for n in range(date_diff(to_date, start) + 1) if is_mon_to_fri(add_days(start, n)))
+
+
+def get_scheduled_days_in_month() -> int:
+	"""Công chuẩn của tháng hiện tại theo lịch T2-T6."""
+	return count_mon_to_fri(get_first_day(nowdate()), get_last_day(nowdate()))
 
 
 def make_employee_salary_slip(
