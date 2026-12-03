@@ -235,12 +235,18 @@ class TestEmployeeAdvance(FrappeTestCase):
 		journal_entry.submit()
 
 		# PARTLY CLAIMED AND RETURNED
+		# Số tiền NGUYÊN đơn vị. Upstream dùng 650.35 / 619.34 → trả lại 380.66, nhưng ERPNext của Miyano
+		# đặt precision = 0 cho mọi trường tiền của sổ cái (Journal Entry Account, GL Entry, Advance
+		# Payment Ledger Entry — mvl26/erpnext 4a31050e, làm tròn VND về đồng): bút toán trả lại ghi 381,
+		# lớn hơn phần chưa quyết toán 380.66 mà Employee Advance (precision theo tiền tệ = 2) tính ra
+		# → "Return amount cannot be greater than unclaimed amount". Vẫn kiểm đúng điều cần: trả lại đủ
+		# phần chưa quyết toán được chấp nhận và lưu đúng số.
 		payable_account = get_payable_account("_Test Company")
 		claim = make_expense_claim(
-			payable_account, 650.35, 619.34, "_Test Company", "Travel Expenses - _TC", do_not_submit=True
+			payable_account, 650, 619, "_Test Company", "Travel Expenses - _TC", do_not_submit=True
 		)
 
-		claim = get_advances_for_claim(claim, advance.name, amount=619.34)
+		claim = get_advances_for_claim(claim, advance.name, amount=619)
 		claim.save()
 		claim.submit()
 
@@ -264,7 +270,7 @@ class TestEmployeeAdvance(FrappeTestCase):
 
 		advance.reload()
 		# precision is respected
-		self.assertEqual(advance.return_amount, 380.66)
+		self.assertEqual(advance.return_amount, 381)
 		self.assertEqual(advance.status, "Partly Claimed and Returned")
 
 	def test_pending_amount(self):

@@ -17,6 +17,14 @@ Cho class kế thừa `PerTestRollback` TRƯỚC `FrappeTestCase` để mỗi te
 import frappe
 
 SAVEPOINT = "hrms_per_test"
+_UNSET = object()
+
+
+def restore_commit(db, previous):
+	if previous is _UNSET:
+		db.__dict__.pop("commit", None)  # `commit` thật của class hiện lại
+	else:
+		db.commit = previous
 
 
 class PerTestRollback:
@@ -34,12 +42,28 @@ class PerTestRollback:
 		frappe.db.savepoint(SAVEPOINT)
 		# đăng ký trước mọi cleanup của chính test → chạy sau cùng (LIFO), dọn nốt phần còn lại
 		self.addCleanup(self.rollback_to_savepoint)
+		self.suspend_commit()
 		super()._callSetUp()
+
+	def suspend_commit(self):
+		"""Chặn COMMIT trong lúc test chạy — y như harness rollback trên miyano.
+
+		Code dưới test vẫn commit ở vài chỗ (`process_auto_attendance`, sinh công miễn chấm công…).
+		Một lần commit thật vừa huỷ savepoint vừa ghi vĩnh viễn mọi thứ test đã tạo, nên test SAU
+		đâm vào bản ghi của test TRƯỚC: CI 12/2026 đỏ `OverlappingAttendanceRequestError` vì Yêu cầu
+		chấm công của test đầu đã được commit. Harness trên máy chặn commit nên không bao giờ lộ —
+		chặn ở đây để CI chạy đúng điều kiện test đã được kiểm."""
+		db = frappe.local.db
+		# Trả lại ĐÚNG thứ đang có, không gỡ bừa: harness trên miyano cũng chặn commit bằng cách gán
+		# lên instance — gỡ mất cái đó là test sau commit thẳng vào dữ liệu thật.
+		previous = db.__dict__.get("commit", _UNSET)
+		db.commit = lambda *args, **kwargs: None
+		self.addCleanup(restore_commit, db, previous)
 
 	def rollback_to_savepoint(self):
 		try:
 			frappe.db.rollback(save_point=SAVEPOINT)
 		except Exception:
-			# COMMIT giữa chừng huỷ mọi savepoint (code upstream vẫn commit ở vài chỗ, ví dụ
-			# process_auto_attendance) → savepoint không còn, lùi về rollback cả transaction.
+			# Phòng hờ: commit lọt qua đường khác (DDL là implicit commit) huỷ savepoint → savepoint
+			# không còn, lùi về rollback cả transaction.
 			frappe.db.rollback()

@@ -16,6 +16,13 @@ from hrms.hr.doctype.leave_type.test_leave_type import create_leave_type
 from hrms.hr.report.leave_ledger.leave_ledger import execute
 from hrms.payroll.doctype.salary_slip.test_salary_slip import make_holiday_list
 
+FRIDAY = 4  # date.weekday()
+
+
+def first_weekday_on_or_after(day, weekday: int):
+	day = getdate(day)
+	return add_days(day, (weekday - day.weekday()) % 7)
+
 
 class TestLeaveLedger(FrappeTestCase):
 	def setUp(self):
@@ -89,14 +96,20 @@ class TestLeaveLedger(FrappeTestCase):
 		self.casual_leave_allocation = allocation
 
 	def create_leave_applications(self):
-		from_date = add_months(self.year_start, 2)
-		to_date = add_days(from_date, 1)
+		# Miyano: weekly rest days come from the work schedule (Mon-Fri company default on CI), not
+		# from Holiday List — this employee's list has no weekly offs at all. Dates are computed to a
+		# known weekday so the result never depends on which weekday March starts on.
+		friday = first_weekday_on_or_after(add_months(self.year_start, 2), FRIDAY)
+		monday = add_days(friday, 3)
+
+		# Fri → Mon: 4 calendar days, but the weekend is outside the schedule -> 2 leave days
 		self.earned_leave_appl_1 = make_leave_application(
-			self.employee_1.name, from_date, to_date, self.earned_leave
+			self.employee_1.name, friday, monday, self.earned_leave
 		)
 
+		# Mon → Tue: 2 working days, so the count doesn't hinge on the leave type's `include_holiday`
 		self.casual_leave_appl_2 = make_leave_application(
-			self.employee_2.name, from_date, to_date, self.casual_leave
+			self.employee_2.name, monday, add_days(monday, 1), self.casual_leave
 		)
 
 	def test_report_with_filters(self):

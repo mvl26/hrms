@@ -1,3 +1,4 @@
+import calendar
 from datetime import datetime, timedelta
 
 import frappe
@@ -744,6 +745,7 @@ class TestEmployeeCheckin(FrappeTestCase):
 		self.assertRaises(frappe.ValidationError, log.save)
 
 	def test_modifying_half_attendance_created_from_leave(self):
+		day = last_working_day()
 		shift = setup_shift_type(working_hours_threshold_for_half_day=3)
 		emp = make_employee("testhalfday@example.com", company="_Test Company", default_shift=shift.name)
 		employee = frappe.get_doc("Employee", emp)
@@ -752,28 +754,28 @@ class TestEmployeeCheckin(FrappeTestCase):
 		create_leave_allocation(
 			employee=employee,
 			leave_type=leave_type,
-			from_date=add_days(nowdate(), -2),
-			to_date=add_days(nowdate(), 30),
+			from_date=add_days(day, -2),
+			to_date=add_days(day, 30),
 			new_leaves_allocated=15,
 		)
 		make_leave_application(
 			leave_type=leave_type.name,
 			employee=emp,
-			from_date=nowdate(),
-			to_date=nowdate(),
+			from_date=day,
+			to_date=day,
 			half_day=1,
-			half_day_date=nowdate(),
+			half_day_date=day,
 		)
 
-		in_time = datetime.combine(getdate(), get_time("08:00:00"))
-		out_time = datetime.combine(getdate(), get_time("10:00:00"))
+		in_time = datetime.combine(day, get_time("08:00:00"))
+		out_time = datetime.combine(day, get_time("10:00:00"))
 		in_log = make_checkin(emp, in_time)
 		out_log = make_checkin(emp, out_time)
 
 		shift.process_auto_attendance()
 		attendance = frappe.get_all(
 			"Attendance",
-			filters={"leave_type": leave_type.name, "employee": emp, "attendance_date": nowdate()},
+			filters={"leave_type": leave_type.name, "employee": emp, "attendance_date": day},
 			fields=[
 				"name",
 				"status",
@@ -795,6 +797,7 @@ class TestEmployeeCheckin(FrappeTestCase):
 		self.assertEqual(attendance[0].out_time, out_log.time)
 
 	def test_modifying_half_day_attendance_when_checkins_are_absent(self):
+		day = last_working_day()
 		shift = setup_shift_type(working_hours_threshold_for_half_day=1)
 		emp = make_employee("testhalfday2@example.com", company="_Test Company", default_shift=shift.name)
 		employee = frappe.get_doc("Employee", emp)
@@ -803,24 +806,24 @@ class TestEmployeeCheckin(FrappeTestCase):
 		create_leave_allocation(
 			employee=employee,
 			leave_type=leave_type,
-			from_date=add_days(nowdate(), -2),
-			to_date=add_days(nowdate(), 30),
+			from_date=add_days(day, -2),
+			to_date=add_days(day, 30),
 			new_leaves_allocated=15,
 		)
 		make_leave_application(
 			leave_type=leave_type.name,
 			employee=emp,
-			from_date=nowdate(),
-			to_date=nowdate(),
+			from_date=day,
+			to_date=day,
 			half_day=1,
-			half_day_date=nowdate(),
+			half_day_date=day,
 		)
 
 		shift.process_auto_attendance()
 
 		attendance = frappe.get_all(
 			"Attendance",
-			filters={"leave_type": leave_type.name, "employee": emp, "attendance_date": nowdate()},
+			filters={"leave_type": leave_type.name, "employee": emp, "attendance_date": day},
 			fields=[
 				"name",
 				"status",
@@ -834,11 +837,15 @@ class TestEmployeeCheckin(FrappeTestCase):
 		)
 		self.assertEqual(len(attendance), 1)
 		self.assertEqual(attendance[0].status, "Half Day")
-		self.assertEqual(attendance[0].half_day_status, "Absent")
-		self.assertEqual(attendance[0].shift, shift.name)
-		self.assertEqual(attendance[0].modify_half_day_status, 0)
+		# Miyano (HR chốt 2026-07-28): nửa nghỉ theo đơn + nửa kia không có lượt chấm = COI NHƯ ĐI LÀM.
+		# Job chấm công không ép nửa kia thành Absent — ép thì phiếu lương trừ thêm 0,5 ngày trong khi
+		# bảng công vẫn ghi đủ công của mã 1/2P — và để nguyên cờ, để lượt chấm đến sau còn gộp được vào
+		# đúng ngày này (xem test_modifying_half_attendance_created_from_leave).
+		self.assertEqual(attendance[0].half_day_status, "Present")
+		self.assertEqual(attendance[0].modify_half_day_status, 1)
 
 	def test_half_day_attendance_when_checkins_exists_but_threshold_is_unmet(self):
+		day = last_working_day()
 		shift = setup_shift_type(
 			shift_type="_Test Half Day",
 			start_time="08:00:00",
@@ -853,27 +860,27 @@ class TestEmployeeCheckin(FrappeTestCase):
 		create_leave_allocation(
 			employee=employee,
 			leave_type=leave_type,
-			from_date=add_days(nowdate(), -2),
-			to_date=add_days(nowdate(), 30),
+			from_date=add_days(day, -2),
+			to_date=add_days(day, 30),
 			new_leaves_allocated=15,
 		)
 		make_leave_application(
 			leave_type=leave_type.name,
 			employee=emp,
-			from_date=nowdate(),
-			to_date=nowdate(),
+			from_date=day,
+			to_date=day,
 			half_day=1,
-			half_day_date=nowdate(),
+			half_day_date=day,
 		)
-		in_time = datetime.combine(getdate(), get_time("08:00:00"))
-		out_time = datetime.combine(getdate(), get_time("09:00:00"))
+		in_time = datetime.combine(day, get_time("08:00:00"))
+		out_time = datetime.combine(day, get_time("09:00:00"))
 		in_log = make_checkin(emp, in_time)
 		out_log = make_checkin(emp, out_time)
 		shift.process_auto_attendance()
 
 		attendance = frappe.get_all(
 			"Attendance",
-			filters={"leave_type": leave_type.name, "employee": emp, "attendance_date": nowdate()},
+			filters={"leave_type": leave_type.name, "employee": emp, "attendance_date": day},
 			fields=[
 				"name",
 				"status",
@@ -887,7 +894,10 @@ class TestEmployeeCheckin(FrappeTestCase):
 		)
 		self.assertEqual(len(attendance), 1)
 		self.assertEqual(attendance[0].status, "Half Day")
-		self.assertEqual(attendance[0].half_day_status, "Absent")
+		# Miyano (HR chốt 2026-11-03, mã công là chuẩn): ngưỡng VẮNG của ca đặt cho CẢ ngày, nên thiếu giờ
+		# ở nửa đi làm của ngày nghỉ nửa buổi không lật nửa đó thành Absent — mã 1/2P vẫn ghi đủ công thì
+		# phiếu lương cũng không được trừ thêm 0,5. Giờ làm thật vẫn ghi lại để bước soát công bắt thiếu giờ.
+		self.assertEqual(attendance[0].half_day_status, "Present")
 		self.assertEqual(attendance[0].shift, shift.name)
 		self.assertEqual(attendance[0].modify_half_day_status, 0)
 		self.assertEqual(attendance[0].working_hours, 1)
@@ -895,6 +905,7 @@ class TestEmployeeCheckin(FrappeTestCase):
 		self.assertEqual(attendance[0].out_time, out_log.time)
 
 	def test_half_day_attendance_when_employee_checkins_exists_and_attendance_is_full_day(self):
+		day = last_working_day()
 		shift = setup_shift_type(
 			shift_type="_Test Half Day",
 			start_time="08:00:00",
@@ -909,27 +920,27 @@ class TestEmployeeCheckin(FrappeTestCase):
 		create_leave_allocation(
 			employee=employee,
 			leave_type=leave_type,
-			from_date=add_days(nowdate(), -2),
-			to_date=add_days(nowdate(), 30),
+			from_date=add_days(day, -2),
+			to_date=add_days(day, 30),
 			new_leaves_allocated=15,
 		)
 		make_leave_application(
 			leave_type=leave_type.name,
 			employee=emp,
-			from_date=nowdate(),
-			to_date=nowdate(),
+			from_date=day,
+			to_date=day,
 			half_day=1,
-			half_day_date=nowdate(),
+			half_day_date=day,
 		)
-		in_time = datetime.combine(getdate(), get_time("08:00:00"))
-		out_time = datetime.combine(getdate(), get_time("15:00:00"))
+		in_time = datetime.combine(day, get_time("08:00:00"))
+		out_time = datetime.combine(day, get_time("15:00:00"))
 		in_log = make_checkin(emp, in_time)
 		out_log = make_checkin(emp, out_time)
 		shift.process_auto_attendance()
 
 		attendance = frappe.get_all(
 			"Attendance",
-			filters={"leave_type": leave_type.name, "employee": emp, "attendance_date": nowdate()},
+			filters={"leave_type": leave_type.name, "employee": emp, "attendance_date": day},
 			fields=[
 				"name",
 				"status",
@@ -950,6 +961,22 @@ class TestEmployeeCheckin(FrappeTestCase):
 		self.assertEqual(attendance[0].working_hours, 7)
 		self.assertEqual(attendance[0].in_time, in_log.time)
 		self.assertEqual(attendance[0].out_time, out_log.time)
+
+
+def last_working_day(day=None):
+	"""Ngày T2-T6 gần nhất KHÔNG SAU `day` (mặc định hôm nay).
+
+	Auto-attendance chỉ xử lý NGÀY LÀM VIỆC (lịch tuần T2-T6 trên site CI): lượt chấm rơi vào T7/CN
+	không được gộp vào ngày nghỉ nửa buổi (giờ làm, ca, giờ vào/ra để trống), nên các test nửa ngày
+	của `TestEmployeeCheckin` đỏ mỗi cuối tuần nếu neo vào hôm nay. (Loại nghỉ của chúng tạo bằng
+	`create_leave_type`, luôn `include_holiday = 1`, nên bản thân đơn nghỉ T7/CN thì vẫn lưu được.)
+	Lùi tối đa 2 ngày nên vẫn nằm trong cửa sổ `process_attendance_after = hôm nay - 2` của
+	`setup_shift_type`; ngày thường thì trả đúng hôm nay, kịch bản không đổi.
+	"""
+	day = getdate(day)
+	while day.weekday() >= calendar.SATURDAY:
+		day = add_days(day, -1)
+	return day
 
 
 def make_n_checkins(employee, n, hours_to_reverse=1):

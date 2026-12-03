@@ -1,3 +1,5 @@
+import calendar
+
 import frappe
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_days, add_months, get_year_ending, get_year_start, getdate
@@ -29,9 +31,10 @@ class TestAttendanceRequest(FrappeTestCase):
 		frappe.db.set_value("Employee", self.employee.name, "holiday_list", self.holiday_list)
 
 	def test_attendance_request_overlap(self):
+		# existing request: anchor_day() - 1 .. anchor_day() (T4-T5)
 		create_attendance_request(employee=self.employee.name, reason="On Duty", company="_Test Company")
 
-		today = getdate()
+		today = anchor_day()
 		dateranges = [
 			(add_days(today, -2), today),
 			(today, today),
@@ -52,7 +55,23 @@ class TestAttendanceRequest(FrappeTestCase):
 			attendance_request.to_date = entry[1]
 			self.assertRaises(OverlappingAttendanceRequestError, attendance_request.save)
 
-		# no overlap
+		# Miyano: a range overlapping nothing but holding only rest days (T7-CN, outside the work
+		# schedule) is not an overlap — it is rejected because there is no attendance to create
+		rest_days_only = frappe.get_doc(
+			{
+				"doctype": "Attendance Request",
+				"employee": self.employee.name,
+				"reason": "On Duty",
+				"company": "_Test Company",
+				"from_date": add_days(today, 2),
+				"to_date": add_days(today, 3),
+			}
+		)
+		with self.assertRaises(frappe.ValidationError) as rejected:
+			rest_days_only.save()
+		self.assertNotIsInstance(rejected.exception, OverlappingAttendanceRequestError)
+
+		# no overlap (T2-T3, working days)
 		attendance_request.from_date = add_days(today, -3)
 		attendance_request.to_date = add_days(today, -2)
 		attendance_request.save()
@@ -91,7 +110,7 @@ class TestAttendanceRequest(FrappeTestCase):
 		self.assertEqual(records[0].docstatus, 2)
 
 	def test_overwrite_attendance(self):
-		attendance_name = mark_attendance(self.employee.name, getdate(), "Absent")
+		attendance_name = mark_attendance(self.employee.name, anchor_day(), "Absent")
 
 		attendance_request = create_attendance_request(
 			employee=self.employee.name, reason="Work From Home", company="_Test Company"
@@ -103,7 +122,7 @@ class TestAttendanceRequest(FrappeTestCase):
 		self.assertEqual(prev_attendance.attendance_request, attendance_request.name)
 
 	def test_skip_attendance_on_holiday(self):
-		today = getdate()
+		today = anchor_day()
 		add_date_to_holiday_list(today, self.holiday_list)
 
 		attendance_request = create_attendance_request(
@@ -123,7 +142,7 @@ class TestAttendanceRequest(FrappeTestCase):
 		).insert()
 
 		make_allocation_record(leave_type=leave_type.name, from_date=self.from_date, to_date=self.to_date)
-		today = getdate()
+		today = anchor_day()
 		make_leave_application(self.employee.name, today, today, leave_type.name)
 
 		attendance_request = create_attendance_request(
@@ -139,7 +158,7 @@ class TestAttendanceRequest(FrappeTestCase):
 
 	def test_include_holidays_check(self):
 		# Create a holiday on today's date
-		today = getdate()
+		today = anchor_day()
 		add_date_to_holiday_list(today, self.holiday_list)
 
 		# Create an Attendance Request with include_holidays checked
@@ -166,7 +185,9 @@ class TestAttendanceRequest(FrappeTestCase):
 		)
 
 	def test_validate_no_attendance_to_create(self):
-		today = getdate()
+		# the extra day added below (anchor_day() + 1) is a Friday: a working day, so there is attendance
+		# to create. Left on `getdate()` it is a Saturday every Friday and the request has nothing to do.
+		today = anchor_day()
 		yesterday = add_days(today, -1)
 		# marking absent for two days
 		for day in [yesterday, today]:
@@ -198,11 +219,11 @@ class TestAttendanceRequest(FrappeTestCase):
 			{
 				"doctype": "Attendance Request",
 				"employee": self.employee.name,
-				"from_date": getdate(),
-				"to_date": getdate(),
+				"from_date": anchor_day(),
+				"to_date": anchor_day(),
 				"reason": "On Duty",
 				"half_day": 1,
-				"half_day_date": getdate(),
+				"half_day_date": anchor_day(),
 				"company": "_Test Company",
 			}
 		).save()
@@ -219,7 +240,7 @@ class TestAttendanceRequest(FrappeTestCase):
 			{
 				"doctype": "Attendance",
 				"employee": self.employee.name,
-				"attendance_date": getdate(),
+				"attendance_date": anchor_day(),
 				"status": "Absent",
 				"company": "_Test Company",
 			}
@@ -229,11 +250,11 @@ class TestAttendanceRequest(FrappeTestCase):
 			{
 				"doctype": "Attendance Request",
 				"employee": self.employee.name,
-				"from_date": getdate(),
-				"to_date": getdate(),
+				"from_date": anchor_day(),
+				"to_date": anchor_day(),
 				"reason": "On Duty",
 				"half_day": 1,
-				"half_day_date": getdate(),
+				"half_day_date": anchor_day(),
 				"company": "_Test Company",
 			}
 		).save()
@@ -249,9 +270,22 @@ def get_employee():
 	return frappe.get_doc("Employee", "_T-Employee-00001")
 
 
+def anchor_day():
+	"""Ngày đóng vai "hôm nay" cho mọi kịch bản trong file: thứ Năm gần nhất KHÔNG SAU hôm nay.
+
+	Từ khi lịch tuần tách khỏi Holiday List, Yêu cầu chấm công bỏ qua ngày ngoài lịch tuần (T7/CN trên
+	site CI) và chặn đơn toàn ngày nghỉ ("No attendance records to create"). Neo vào `getdate()` thì
+	kịch bản đổi theo hôm nay là thứ mấy: thứ Hai thì "hôm qua" là Chủ nhật, thứ Sáu thì "ngày mai" là
+	thứ Bảy. Neo vào thứ Năm thì T2-T3 trước đó, hôm qua (T4), hôm nay (T5), ngày mai (T6) luôn là ngày
+	làm việc, còn T7-CN ngay sau luôn là ngày nghỉ.
+	"""
+	today = getdate()
+	return add_days(today, -((today.weekday() - calendar.THURSDAY) % 7))
+
+
 def create_attendance_request(**args: dict) -> dict:
 	args = frappe._dict(args)
-	today = getdate()
+	today = anchor_day()
 
 	attendance_request = frappe.get_doc(
 		{

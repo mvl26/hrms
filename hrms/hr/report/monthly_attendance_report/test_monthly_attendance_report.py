@@ -834,25 +834,38 @@ class TestDayKindsFromWorkSchedule(PerTestRollback, FrappeTestCase):
 	def test_agrees_with_the_old_weekly_off_flag(self):
 		"""Đối chiếu hai nguồn: cờ `weekly_off` cũ và lịch tuần mới phải nói y hệt nhau.
 
-		Chạy được vì Holiday List hiện VẪN còn các dòng nghỉ cuối tuần (chưa di trú). Sau khi di
-		trú, test này tự nhiên trở thành no-op — giữ lại vì nó là bằng chứng của bước chuyển.
+		Test tự dựng một Holiday List KIỂU CŨ (T7 + CN là dòng `weekly_off`, kèm một ngày lễ thật)
+		thay vì đọc list mặc định của site: list đó tuỳ site — trên site CI là list của upstream chỉ
+		nghỉ Chủ nhật, đem so với lịch T2-T6 thì đỏ ở mọi thứ Bảy dù chẳng có gì sai. Chốt hai điều:
+		lịch tuần nói đúng như cờ cũ, và dòng nghỉ tuần còn sót KHÔNG bị đọc thành ngày lễ (`NL`).
 		"""
-		hl = frappe.get_cached_value("Company", self.company, "default_holiday_list")
-		if not hl:
-			self.skipTest("site chưa có Holiday List mặc định")
-		rows = frappe.get_all(
-			"Holiday",
-			filters={"parent": hl, "holiday_date": ["between", ["2026-07-01", "2026-07-31"]]},
-			fields=["holiday_date", "weekly_off"],
-		)
-		# Cửa thoát phải xét CÒN DÒNG NGHỈ TUẦN hay không, chứ không phải Holiday List rỗng: sau khi
-		# di trú (patch `remove_weekly_off_from_holiday_list`, chạy 2026-09-14) danh sách vẫn còn 12
-		# ngày lễ thật, nên `rows` không rỗng — điều kiện cũ không mở cửa và test so cuối tuần với
-		# `scheduled` rồi đỏ, dù đó chính là trạng thái ĐÍCH mà bước chuyển nhắm tới.
-		if not any(r.weekly_off for r in rows):
-			self.skipTest("lịch đã di trú xong — Holiday List không còn dòng nghỉ tuần để đối chiếu")
-		old = {getdate(r.holiday_date): ("rest" if r.weekly_off else "holiday") for r in rows}
-		for day, kind in self.kinds().items():
+		import calendar
+
+		weekends = [
+			getdate(f"2026-07-{day:02d}")
+			for day in range(1, 32)
+			if calendar.weekday(2026, 7, day) >= calendar.SATURDAY
+		]
+		public_holiday = getdate("2026-07-15")  # thứ Tư
+		hl = frappe.get_doc(
+			{
+				"doctype": "Holiday List",
+				"holiday_list_name": "_Test Old Weekly Off 2026-07",
+				"from_date": "2026-07-01",
+				"to_date": "2026-07-31",
+				"holidays": [
+					{"holiday_date": d, "description": "Cuối tuần", "weekly_off": 1} for d in weekends
+				]
+				+ [{"holiday_date": public_holiday, "description": "Lễ", "weekly_off": 0}],
+			}
+		).insert()
+		frappe.db.set_value("Employee", self.employee, "holiday_list", hl.name)
+		frappe.clear_cache(doctype="Employee")
+
+		old = {getdate(r.holiday_date): ("rest" if r.weekly_off else "holiday") for r in hl.holidays}
+		got = self.kinds()
+		self.assertEqual(len(got), 31)
+		for day, kind in got.items():
 			self.assertEqual(kind, old.get(day, "scheduled"), f"lệch ở ngày {day}")
 
 

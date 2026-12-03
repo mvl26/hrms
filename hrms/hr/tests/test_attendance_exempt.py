@@ -80,6 +80,19 @@ def make_exempt_employee(email="exempt@miyano.test", from_date=None):
 	return emp
 
 
+def first_working_day(employee, start):
+	"""Ngày làm việc đầu tiên từ `start` — chỗ đặt bản ghi của test.
+
+	Test dùng tháng TRƯỚC (sinh công chỉ chạy cho ngày đã qua) nên ngày đầu tháng có thể rơi vào T7/CN
+	hoặc ngày lễ; ngày đó không có công để sinh, test sẽ đỏ theo lịch (01/11/2026 là Chủ nhật)."""
+	from hrms.hr.work_schedule import is_working_day
+
+	day = getdate(start)
+	while not is_working_day(employee, day):
+		day = add_days(day, 1)
+	return day
+
+
 def make_plain_employee(email):
 	emp = test_employee(email)
 	frappe.db.set_value(
@@ -874,7 +887,7 @@ class TestRepairsWrongDays(PerTestRollback, FrappeTestCase):
 			{
 				"doctype": "Attendance",
 				"employee": emp,
-				"attendance_date": start,
+				"attendance_date": first_working_day(emp, start),
 				"custom_attendance_code": "V",
 			}
 		)
@@ -1056,7 +1069,7 @@ class TestPreviewMonth(PerTestRollback, FrappeTestCase):
 			{
 				"doctype": "Attendance",
 				"employee": self.emp,
-				"attendance_date": self.start,
+				"attendance_date": first_working_day(self.emp, self.start),
 				"custom_attendance_code": "P",
 			}
 		)
