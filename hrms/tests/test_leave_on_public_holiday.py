@@ -12,7 +12,7 @@ Chạy qua harness rollback — KHÔNG `bench --site miyano run-tests`.
 """
 
 import frappe
-from frappe.tests.utils import FrappeTestCase
+from frappe.tests.utils import FrappeTestCase, change_settings
 from frappe.utils import flt, getdate
 
 from hrms.hr.report.monthly_attendance_report.monthly_attendance_report import (
@@ -37,8 +37,20 @@ CODES = {
 }
 
 
+# Cấu hình lương của site thật (miyano). Phải khai báo: mặc định của doctype là "Leave" — phiếu chỉ đọc
+# Đơn xin nghỉ, bỏ qua mã trên Attendance — và site CI dựng từ đầu giữ đúng mặc định đó (CI 12/2026:
+# phiếu ra 22 công bất kể mã Ô/TS).
+MIYANO_PAYROLL_SETTINGS = {
+	"payroll_based_on": "Attendance",
+	"consider_unmarked_attendance_as": "Present",
+	"consider_marked_attendance_on_holidays": 0,
+	"include_holidays_in_total_working_days": 0,
+}
+
+
 class TestLeaveOnPublicHoliday(PerTestRollback, FrappeTestCase):
 	def setUp(self):
+		self.enterContext(change_settings("Payroll Settings", MIYANO_PAYROLL_SETTINGS))
 		self.scenario = build_scenario()
 		self.employee = self.scenario.employees["A"]
 
