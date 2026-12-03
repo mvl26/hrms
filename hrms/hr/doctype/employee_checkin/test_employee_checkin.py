@@ -966,10 +966,12 @@ class TestEmployeeCheckin(FrappeTestCase):
 def last_working_day(day=None):
 	"""Ngày T2-T6 gần nhất KHÔNG SAU `day` (mặc định hôm nay).
 
-	Miyano đếm ngày phép theo lịch tuần (T2-T6 trên site CI), nên đơn nghỉ nửa ngày rơi vào T7/CN bị
-	chặn "ngày nghỉ, không cần xin phép" và các test nửa ngày của `TestEmployeeCheckin` đỏ mỗi cuối tuần
-	nếu neo vào hôm nay. Lùi tối đa 2 ngày nên vẫn nằm trong cửa sổ `process_attendance_after = hôm nay
-	- 2` của `setup_shift_type`; ngày thường thì trả đúng hôm nay, kịch bản không đổi.
+	Auto-attendance chỉ xử lý NGÀY LÀM VIỆC (lịch tuần T2-T6 trên site CI): lượt chấm rơi vào T7/CN
+	không được gộp vào ngày nghỉ nửa buổi (giờ làm, ca, giờ vào/ra để trống), nên các test nửa ngày
+	của `TestEmployeeCheckin` đỏ mỗi cuối tuần nếu neo vào hôm nay. (Loại nghỉ của chúng tạo bằng
+	`create_leave_type`, luôn `include_holiday = 1`, nên bản thân đơn nghỉ T7/CN thì vẫn lưu được.)
+	Lùi tối đa 2 ngày nên vẫn nằm trong cửa sổ `process_attendance_after = hôm nay - 2` của
+	`setup_shift_type`; ngày thường thì trả đúng hôm nay, kịch bản không đổi.
 	"""
 	day = getdate(day)
 	while day.weekday() >= calendar.SATURDAY:

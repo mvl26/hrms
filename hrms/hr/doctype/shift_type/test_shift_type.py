@@ -28,7 +28,8 @@ class TestShiftType(FrappeTestCase):
 		frappe.db.delete("Employee Checkin")
 		frappe.db.delete("Attendance")
 
-		from_date = get_year_start(getdate())
+		# from the year of checkin_day(): in the first days of January it can still be last year
+		from_date = get_year_start(checkin_day())
 		to_date = get_year_ending(getdate())
 		self.holiday_list = make_holiday_list(from_date=from_date, to_date=to_date)
 
@@ -127,8 +128,8 @@ class TestShiftType(FrappeTestCase):
 
 		employee = make_employee("test_employee_checkin@example.com", company="_Test Company")
 
-		shift_type = setup_shift_type()
-		date = getdate()
+		date = checkin_day()
+		shift_type = setup_shift_type(**processing_window(date))
 		make_shift_assignment(shift_type.name, employee, date)
 
 		timestamp = datetime.combine(date, get_time("08:00:00"))
@@ -152,8 +153,8 @@ class TestShiftType(FrappeTestCase):
 
 		employee = make_employee("test_employee_checkin@example.com", company="_Test Company")
 
-		shift_type = setup_shift_type(shift_type="Test Shift Start")
-		date = getdate()
+		date = checkin_day()
+		shift_type = setup_shift_type(shift_type="Test Shift Start", **processing_window(date))
 		make_shift_assignment(shift_type.name, employee, date)
 
 		timestamp = datetime.combine(date, get_time("08:00:00"))
@@ -179,9 +180,11 @@ class TestShiftType(FrappeTestCase):
 		from hrms.hr.doctype.employee_checkin.test_employee_checkin import make_checkin
 
 		employee = make_employee("test_employee_checkin@example.com", company="_Test Company")
-		shift_type = setup_shift_type(shift_type="Midnight Shift", start_time="00:30:00", end_time="10:00:00")
+		date = checkin_day()
+		shift_type = setup_shift_type(
+			shift_type="Midnight Shift", start_time="00:30:00", end_time="10:00:00", **processing_window(date)
+		)
 
-		date = getdate()
 		make_shift_assignment(shift_type.name, employee, date, date)
 
 		timestamp = datetime.combine(date, get_time("00:30:00"))
@@ -212,13 +215,14 @@ class TestShiftType(FrappeTestCase):
 
 		# doesn't mark late entry until 60 mins after shift start i.e. till 9
 		# doesn't mark late entry until 60 mins before shift end i.e. 11
+		date = checkin_day()
 		shift_type = setup_shift_type(
 			enable_late_entry_marking=1,
 			enable_early_exit_marking=1,
 			late_entry_grace_period=60,
 			early_exit_grace_period=60,
+			**processing_window(date),
 		)
-		date = getdate()
 		make_shift_assignment(shift_type.name, employee, date)
 
 		timestamp = datetime.combine(date, get_time("09:30:00"))
@@ -245,8 +249,10 @@ class TestShiftType(FrappeTestCase):
 		from hrms.hr.doctype.employee_checkin.test_employee_checkin import make_checkin
 
 		employee = make_employee("test_employee_checkin@example.com", company="_Test Company")
-		shift_type = setup_shift_type(shift_type="Half Day Test", working_hours_threshold_for_half_day=2)
-		date = getdate()
+		date = checkin_day()
+		shift_type = setup_shift_type(
+			shift_type="Half Day Test", working_hours_threshold_for_half_day=2, **processing_window(date)
+		)
 		make_shift_assignment(shift_type.name, employee, date)
 
 		timestamp = datetime.combine(date, get_time("08:00:00"))
@@ -269,8 +275,10 @@ class TestShiftType(FrappeTestCase):
 		from hrms.hr.doctype.employee_checkin.test_employee_checkin import make_checkin
 
 		employee = make_employee("test_employee_checkin@example.com", company="_Test Company")
-		shift_type = setup_shift_type(shift_type="Absent Test", working_hours_threshold_for_absent=2)
-		date = getdate()
+		date = checkin_day()
+		shift_type = setup_shift_type(
+			shift_type="Absent Test", working_hours_threshold_for_absent=2, **processing_window(date)
+		)
 		make_shift_assignment(shift_type.name, employee, date)
 
 		timestamp = datetime.combine(date, get_time("08:00:00"))
@@ -294,12 +302,13 @@ class TestShiftType(FrappeTestCase):
 		from hrms.hr.doctype.employee_checkin.test_employee_checkin import make_checkin
 
 		employee = make_employee("test_employee_checkin@example.com", company="_Test Company")
+		date = checkin_day()
 		shift_type = setup_shift_type(
 			shift_type="Half Day + Absent Test",
 			working_hours_threshold_for_half_day=2,
 			working_hours_threshold_for_absent=1,
+			**processing_window(date),
 		)
-		date = getdate()
 		make_shift_assignment(shift_type.name, employee, date)
 
 		timestamp = datetime.combine(date, get_time("08:00:00"))
@@ -323,12 +332,13 @@ class TestShiftType(FrappeTestCase):
 		from hrms.hr.doctype.employee_checkin.test_employee_checkin import make_checkin
 
 		employee = make_employee("test_employee_checkin@example.com", company="_Test Company")
+		date = checkin_day()
 		shift_type = setup_shift_type(
 			shift_type="Half Day + Absent Test",
 			working_hours_threshold_for_half_day=2,
 			working_hours_threshold_for_absent=1,
+			**processing_window(date),
 		)
-		date = getdate()
 		make_shift_assignment(shift_type.name, employee, date)
 
 		timestamp = datetime.combine(date, get_time("08:00:00"))
@@ -348,11 +358,13 @@ class TestShiftType(FrappeTestCase):
 	def test_mark_auto_attendance_on_holiday_enabled(self):
 		from hrms.hr.doctype.employee_checkin.test_employee_checkin import make_checkin
 
-		# add current date as holiday
-		date = getdate()
+		# add a working day as (public) holiday
+		date = checkin_day()
 		add_date_to_holiday_list(date, self.holiday_list)
 
-		shift_type = setup_shift_type(shift_type="Test Holiday Shift", mark_auto_attendance_on_holidays=True)
+		shift_type = setup_shift_type(
+			shift_type="Test Holiday Shift", mark_auto_attendance_on_holidays=True, **processing_window(date)
+		)
 		shift_type.holiday_list = None
 		shift_type.save()
 
@@ -377,11 +389,13 @@ class TestShiftType(FrappeTestCase):
 	def test_mark_auto_attendance_on_holiday_disabled(self):
 		from hrms.hr.doctype.employee_checkin.test_employee_checkin import make_checkin
 
-		# add current date as holiday
-		date = getdate()
+		# add a working day as (public) holiday
+		date = checkin_day()
 		add_date_to_holiday_list(date, self.holiday_list)
 
-		shift_type = setup_shift_type(shift_type="Test Holiday Shift", mark_auto_attendance_on_holidays=False)
+		shift_type = setup_shift_type(
+			shift_type="Test Holiday Shift", mark_auto_attendance_on_holidays=False, **processing_window(date)
+		)
 		shift_type.holiday_list = None
 		shift_type.save()
 
@@ -558,15 +572,22 @@ class TestShiftType(FrappeTestCase):
 		from hrms.hr.doctype.employee_checkin.test_employee_checkin import make_checkin
 
 		employee = make_employee("test_employee_checkin@example.com", company="_Test Company")
-		curr_date = getdate()
+		# "today" = checkin_day() (a Wednesday) so that "yesterday", the shift being checked, is always a
+		# working day (Tuesday); the processing window is anchored on it like the default is on today
+		curr_date = checkin_day()
 
 		# this shift's valid checkout period (+60 mins) will be till 00:30:00 today, so it goes beyond a day
-		shift_type = setup_shift_type(shift_type="Test Absent", start_time="15:00:00", end_time="23:30:00")
+		shift_type = setup_shift_type(
+			shift_type="Test Absent",
+			start_time="15:00:00",
+			end_time="23:30:00",
+			process_attendance_after=add_days(curr_date, -2),
+		)
 		shift_type.last_sync_of_checkin = datetime.combine(curr_date, get_time("00:30:00"))
 		shift_type.save()
 
 		# assign shift for yesterday, actual end time is today at 00:30:00
-		prev_date = add_days(getdate(), -1)
+		prev_date = add_days(curr_date, -1)
 		make_shift_assignment(shift_type.name, employee, prev_date)
 
 		# make logs
@@ -624,15 +645,17 @@ class TestShiftType(FrappeTestCase):
 		"""
 		from hrms.hr.doctype.employee_checkin.test_employee_checkin import make_checkin
 
-		default_shift = setup_shift_type()
+		date = checkin_day()
+		default_shift = setup_shift_type(**processing_window(date))
 		employee = make_employee(
 			"test_employee_checkin_default@example.com",
 			company="_Test Company",
 			default_shift=default_shift.name,
 		)
 
-		assigned_shift = setup_shift_type(shift_type="Test Absent with no Attendance")
-		date = getdate()
+		assigned_shift = setup_shift_type(
+			shift_type="Test Absent with no Attendance", **processing_window(date)
+		)
 		make_shift_assignment(assigned_shift.name, employee, date)
 
 		timestamp = datetime.combine(date, get_time("08:00:00"))
@@ -727,8 +750,8 @@ class TestShiftType(FrappeTestCase):
 
 		employee = make_employee("test_employee_checkin@example.com", company="_Test Company")
 
-		shift_type = setup_shift_type()
-		date = getdate()
+		date = checkin_day()
+		shift_type = setup_shift_type(**processing_window(date))
 
 		# mark attendance
 		mark_attendance(employee, date, "Present")
@@ -758,10 +781,13 @@ class TestShiftType(FrappeTestCase):
 		from hrms.hr.doctype.employee_checkin.test_employee_checkin import make_checkin
 
 		employee = make_employee("test_employee_checkin@example.com", company="_Test Company")
-		shift_1 = setup_shift_type(shift_type="Shift 1", start_time="08:00:00", end_time="10:00:00")
-		shift_2 = setup_shift_type(shift_type="Shift 2", start_time="09:30:00", end_time="11:00:00")
-
-		date = getdate()
+		date = checkin_day()
+		shift_1 = setup_shift_type(
+			shift_type="Shift 1", start_time="08:00:00", end_time="10:00:00", **processing_window(date)
+		)
+		shift_2 = setup_shift_type(
+			shift_type="Shift 2", start_time="09:30:00", end_time="11:00:00", **processing_window(date)
+		)
 
 		# mark attendance
 		mark_attendance(employee, date, "Present", shift=shift_1.name)
@@ -792,8 +818,8 @@ class TestShiftType(FrappeTestCase):
 
 		employee = make_employee("test_employee_checkin@example.com", company="_Test Company")
 
-		shift_type = setup_shift_type()
-		date = getdate()
+		date = checkin_day()
+		shift_type = setup_shift_type(**processing_window(date))
 
 		# a pre-existing attendance blocks auto attendance for the check-ins
 		attendance_name = mark_attendance(employee, date, "Present")
@@ -826,8 +852,8 @@ class TestShiftType(FrappeTestCase):
 
 		employee = make_employee("test_employee_checkin@example.com", company="_Test Company")
 
-		shift_type = setup_shift_type()
-		date = getdate()
+		date = checkin_day()
+		shift_type = setup_shift_type(**processing_window(date))
 
 		# a pre-existing DRAFT attendance (docstatus 0) blocks auto attendance
 		attendance = frappe.get_doc(
@@ -856,21 +882,31 @@ class TestShiftType(FrappeTestCase):
 		self.assertEqual(log_out.skip_auto_attendance, 0)
 
 	def test_mark_attendance_for_default_shift_when_shift_assignment_is_not_overlapping(self):
-		shift_1 = setup_shift_type(shift_type="Deafult Shift", start_time="08:00:00", end_time="12:00:00")
-		shift_2 = setup_shift_type(shift_type="Not Default Shift", start_time="10:00:00", end_time="18:00:00")
+		# "today" = checkin_day() (a Wednesday): the day checked, the day before (marked Present) and the
+		# day after (where shift 2 starts) are all working days, whatever day the suite runs on
+		today = checkin_day()
+		shift_1 = setup_shift_type(
+			shift_type="Deafult Shift", start_time="08:00:00", end_time="12:00:00", **processing_window(today)
+		)
+		shift_2 = setup_shift_type(
+			shift_type="Not Default Shift",
+			start_time="10:00:00",
+			end_time="18:00:00",
+			**processing_window(today),
+		)
 		employee = make_employee(
 			"test_employee_attendance@example.com", company="_Test Company", default_shift=shift_1.name
 		)
-		shift_assigned_date = add_days(getdate(), +1)
+		shift_assigned_date = add_days(today, +1)
 		make_shift_assignment(shift_2.name, employee, shift_assigned_date)
 		from hrms.hr.doctype.attendance.attendance import mark_attendance
 
-		mark_attendance(employee, add_days(getdate(), -1), "Present", shift=shift_1.name)
+		mark_attendance(employee, add_days(today, -1), "Present", shift=shift_1.name)
 		shift_1.process_auto_attendance()
 		self.assertEqual(
 			frappe.db.get_value(
 				"Attendance",
-				{"employee": employee, "attendance_date": getdate(), "shift": shift_1.name},
+				{"employee": employee, "attendance_date": today, "shift": shift_1.name},
 				"status",
 			),
 			"Absent",
@@ -878,14 +914,18 @@ class TestShiftType(FrappeTestCase):
 
 	def test_validation_for_unlinked_logs_before_changing_important_shift_configuration(self):
 		# the important shift configuration is start time, it is used to sort logs chronologically
-		shift = setup_shift_type(shift_type="Test Shift", start_time="10:00:00", end_time="18:00:00")
+		# Case 2 needs auto attendance to link the logs, which it only does on a working day
+		date = checkin_day()
+		shift = setup_shift_type(
+			shift_type="Test Shift", start_time="10:00:00", end_time="18:00:00", **processing_window(date)
+		)
 		employee = make_employee(
 			"test_employee4_attendance@example.com", company="_Test Company", default_shift=shift.name
 		)
 
 		from hrms.hr.doctype.employee_checkin.test_employee_checkin import make_checkin
 
-		in_time = datetime.combine(getdate(), get_time("10:00:00"))
+		in_time = datetime.combine(date, get_time("10:00:00"))
 		check_in = make_checkin(employee, in_time)
 		check_in.fetch_shift()
 		# Case 1: raise valdiation error if shift time is being changed and checkin logs exists
@@ -900,7 +940,7 @@ class TestShiftType(FrappeTestCase):
 		self.assertEqual(
 			frappe.get_value("Shift Type", shift.name, "begin_check_in_before_shift_start_time"), 120
 		)
-		out_time = datetime.combine(getdate(), get_time("18:00:00"))
+		out_time = datetime.combine(date, get_time("18:00:00"))
 		check_out = make_checkin(employee, out_time)
 		check_out.fetch_shift()
 		shift.process_auto_attendance()
@@ -960,6 +1000,32 @@ def weekday_on_or_before(day, weekday: int):
 	"""
 	day = getdate(day)
 	return add_days(day, -((day.weekday() - weekday) % 7))
+
+
+def checkin_day():
+	"""Ngày dựng lượt chấm công cho các test auto-attendance: thứ Tư gần nhất KHÔNG SAU hôm nay.
+
+	Auto-attendance chỉ chấm NGÀY LÀM VIỆC (lịch tuần T2-T6 trên site CI): lượt chấm rơi vào T7/CN
+	không sinh Attendance, cũng không bị đánh dấu bỏ qua — nên test dựng lượt chấm vào "hôm nay" đỏ
+	mỗi cuối tuần. Thứ Tư thì hôm kia (T2), hôm qua (T3) và ngày mai (T5) cũng là ngày làm việc, đủ
+	cho mọi kịch bản dưới đây. Luôn đi cùng `processing_window`: cửa sổ mặc định của
+	`setup_shift_type` neo vào hôm nay, không phủ được một ngày đã lùi tới 6 ngày.
+	"""
+	return weekday_on_or_before(getdate(), calendar.WEDNESDAY)
+
+
+def processing_window(day) -> dict:
+	"""Cửa sổ xử lý của ca neo vào `day` thay vì hôm nay — cùng hình dạng với mặc định của
+	`setup_shift_type` (xử lý từ hôm kia, đồng bộ tới sang ngày hôm sau).
+
+	Cửa sổ khép lại ở `day`, nên phân ca không hạn bắt đầu từ `day` không sinh thêm ngày vắng nào
+	giữa `day` và hôm nay thật — các test đọc Attendance theo ca (không lọc ngày) vẫn chỉ thấy đúng
+	một bản ghi như khi `day` là hôm nay.
+	"""
+	return {
+		"process_attendance_after": add_days(day, -2),
+		"last_sync_of_checkin": datetime.combine(add_days(day, 1), get_time("00:00:00")),
+	}
 
 
 def setup_shift_type(**args):
