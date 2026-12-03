@@ -8,7 +8,7 @@ This repo is **Miyano HR — Miyano Việt Nam's in-house HR, timekeeping and pa
 
 - One app inside a bench: **run all `bench` commands from the bench root `/home/miyano/frappe-bench`**, not from `apps/hrms`. Depends on `frappe` + `erpnext` (`required_apps` in `hooks.py`; versions pinned in `pyproject.toml`).
 - **`miyano` is Miyano's live site and holds real HR/payroll data** — treat it as production-like, never a scratch site.
-- **Miyano self-maintains:** this repo no longer tracks any upstream. Changes need not preserve merge compatibility, but must stay `git revert`-able and ship with tests. The trade-off, accepted deliberately: any security fix published for the upstream HR app must be found and applied by Miyano itself. Integration branch is `version-15`; feature branches are named `feat/*` — but only the user creates or switches them (see the Git rule below).
+- **Miyano self-maintains:** this repo no longer tracks any upstream. Changes need not preserve merge compatibility, but must stay `git revert`-able and ship with tests. The trade-off, accepted deliberately: any security fix published for the upstream HR app must be found and applied by Miyano itself. Integration branch is `develop` (every PR targets it; `version-15` is the frozen fork snapshot, though GitHub still lists it as the default branch); feature branches are named `feat/*` — but only the user creates or switches them (see the Git rule below).
 
 ## Git actions only on explicit request — no exceptions
 
