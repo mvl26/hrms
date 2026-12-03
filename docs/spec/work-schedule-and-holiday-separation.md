@@ -283,6 +283,15 @@ MVL nên đây **không** phải thay đổi hành vi thực tế, nhưng là th
 
 > **Đây là sửa logic cầu nối lương → cổng ký duyệt bắt buộc theo CLAUDE.md.**
 
+**Bản ghi nghỉ/vắng trên NGÀY LỄ phải bị trừ (sửa 2026-12-03).** `leave_without_pay` / `absent_days`
+đếm từ Attendance nhưng ERPNext bỏ qua bản ghi rơi vào tập "holidays" khi Payroll Settings tắt
+`consider_marked_attendance_on_holidays` (Miyano tắt). Tập đó là `get_holidays_for_employee` = nghỉ
+tuần ∪ ngày lễ, trong khi ngày lễ nằm TRONG mẫu số ở trên và bảng công đọc ngày lễ có bản ghi theo mã
+của nó → thai sản cả tháng, ngày lễ mang mã TS: bảng 0 công, phiếu 1 công. Nay hai nhánh đếm
+(`calculate_lwp_ppl_and_absent_days_based_on_attendance`, `get_half_absent_days`) chỉ bỏ qua
+`get_rest_days_for_employee` = nghỉ tuần (ngoài lịch, bảng công cũng không cộng). Hai cờ trong Payroll
+Settings giữ nguyên ý nghĩa cho ngày nghỉ tuần. Test: `hrms/tests/test_leave_on_public_holiday.py`.
+
 ### 6. Đơn nghỉ
 
 `get_holidays()` trả về `|non_working_days_between(...)|` — hợp của (dòng lễ, ngày ngoài lịch tuần),

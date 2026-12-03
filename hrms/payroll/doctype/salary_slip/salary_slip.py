@@ -473,9 +473,13 @@ class SalarySlip(TransactionBase):
 		if not payroll_settings.payroll_based_on:
 			frappe.throw(_("Please set Payroll based on in Payroll settings"))
 
+		# Bản ghi nghỉ/vắng chỉ được bỏ qua trên ngày NGHỈ TUẦN, không phải trên ngày lễ — xem
+		# `get_rest_days_for_employee`.
+		rest_days = self.get_rest_days_for_employee(self.start_date, self.end_date)
+
 		if payroll_settings.payroll_based_on == "Attendance":
 			actual_lwp, absent = self.calculate_lwp_ppl_and_absent_days_based_on_attendance(
-				holidays, daily_wages_fraction_for_half_day, consider_marked_attendance_on_holidays
+				rest_days, daily_wages_fraction_for_half_day, consider_marked_attendance_on_holidays
 			)
 			self.absent_days = absent
 		else:
@@ -514,7 +518,7 @@ class SalarySlip(TransactionBase):
 					self.payment_days -= unmarked_days
 				half_absent_days = self.get_half_absent_days(
 					consider_marked_attendance_on_holidays,
-					holidays,
+					rest_days,
 				)
 				self.absent_days += half_absent_days * daily_wages_fraction_for_half_day
 				self.payment_days -= half_absent_days * daily_wages_fraction_for_half_day
@@ -651,6 +655,21 @@ class SalarySlip(TransactionBase):
 		if key not in memo:
 			memo[key] = non_working_days_between(self.employee, start_date, end_date)
 		return memo[key]
+
+	def get_rest_days_for_employee(self, start_date, end_date):
+		"""Ngày nghỉ TUẦN trong khoảng — `get_holidays_for_employee` BỎ ngày lễ.
+
+		Đây là tập ngày mà bản ghi nghỉ/vắng được bỏ qua khi đếm ngày không lương. Ngày nghỉ tuần nằm
+		ngoài công chuẩn và bảng công cũng không cộng bản ghi ở đó, nên bỏ qua là đúng. Ngày lễ thì
+		KHÁC: nó nằm TRONG công chuẩn (`salary_slip_hook.set_working_days`, HR chốt 2026-08-04) và bảng
+		công đọc ngày lễ có bản ghi theo mã của bản ghi đó, nên nghỉ/vắng ghi trên ngày lễ phải trừ như
+		mọi ngày công khác. Bỏ qua thì thai sản cả tháng, ngày lễ mang mã TS ra bảng 0 công nhưng phiếu
+		1 công (2026-12-03).
+		"""
+		from hrms.hr.work_schedule import public_holidays_between
+
+		public = public_holidays_between(self.employee, start_date, end_date)
+		return {d for d in self.get_holidays_for_employee(start_date, end_date) if d not in public}
 
 	def calculate_lwp_or_ppl_based_on_leave_application(
 		self, holidays, working_days_list, daily_wages_fraction_for_half_day
