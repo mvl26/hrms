@@ -55,8 +55,11 @@ frappe.query_reports["MVL Salary Register"] = {
 			report._mvl_export_patched = true;
 			const fallback = report.export_report.bind(report); // bản gốc trên prototype
 			report.export_report = function () {
-				if (this.report_name === "MVL Salary Register")
-					return mvl_salary_export_dialog(this);
+				// gồm cả bản lưu riêng (Save As) của báo cáo này — nó dùng lại đúng script này
+				const is_mvl =
+					this.report_name === "MVL Salary Register" ||
+					this.report_doc?.reference_report === "MVL Salary Register";
+				if (is_mvl) return mvl_salary_export_dialog(this);
 				return fallback();
 			};
 		}
@@ -124,28 +127,52 @@ function mvl_salary_export_dialog(report) {
 			report.make_access_log("Export", file_format);
 
 			const filters = report.get_filter_values(true);
-			const visible_idx = report.datatable?.bodyRenderer.visibleRowIndices || [];
+			const view = mvl_salary_current_view(report);
 
-			if (file_format === "Excel") {
-				open_url_post(frappe.request.url, {
-					cmd: "hrms.vn_payroll.salary_xlsx.download",
-					filters,
-					visible_idx,
-					prepared_by: prepared_by || "",
-					approved_by: approved_by || "",
-					prepared_title: prepared_title || "",
-					approved_title: approved_title || "",
-				});
-			} else {
-				open_url_post(frappe.request.url, {
-					cmd: "frappe.desk.query_report.export_query",
-					report_name: report.report_name,
-					file_format_type: "CSV",
-					filters,
-					visible_idx,
-				});
-			}
+			// Cả Excel lẫn CSV đi một đường: server chạy lại báo cáo rồi áp ĐÚNG bố cục đang xem.
+			open_url_post(frappe.request.url, {
+				cmd: "hrms.vn_payroll.salary_xlsx.download",
+				file_format,
+				filters,
+				view_columns: view.columns,
+				row_keys: view.row_keys,
+				prepared_by: prepared_by || "",
+				approved_by: approved_by || "",
+				prepared_title: prepared_title || "",
+				approved_title: approved_title || "",
+			});
 		},
 	});
 	d.show();
+}
+
+// Bố cục của danh sách ĐANG XEM — chỉ bố cục, không số liệu (server lấy lại số từ phiếu lương).
+// - columns: cột đang hiện, đúng thứ tự, gồm cột tự thêm bằng "Add Column" (vd Mã nhân viên) kèm
+//   doctype + cột Link nó treo vào để server tự đọc giá trị.
+// - row_keys: tên phiếu lương của các dòng đang hiện, ĐÚNG thứ tự trên màn hình. Thứ tự lấy từ
+//   `rowViewOrder` (đã xếp) giao với các dòng đang hiện (đã lọc): `visibleRowIndices` một mình
+//   KHÔNG giữ thứ tự khi vừa lọc vừa xếp — datatable cố ý để nguyên nó cho tương thích.
+function mvl_salary_current_view(report) {
+	const dt = report.datatable;
+	if (!dt) return { columns: null, row_keys: null };
+
+	const columns = report.get_visible_columns().map((c) => ({
+		fieldname: c.fieldname,
+		doctype: c.doctype,
+		// báo cáo lưu kiểu cũ ghi link_field là chuỗi
+		link_field: c.link_field
+			? {
+					fieldname:
+						typeof c.link_field === "string" ? c.link_field : c.link_field.fieldname,
+			  }
+			: null,
+	}));
+
+	const shown = new Set(dt.bodyRenderer.visibleRowIndices || []);
+	const row_keys = (dt.datamanager.rowViewOrder || [])
+		.filter((i) => shown.has(i))
+		.map((i) => report.data[i] && report.data[i].salary_slip)
+		.filter(Boolean);
+
+	return { columns, row_keys };
 }

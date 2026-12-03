@@ -34,7 +34,7 @@ from openpyxl.utils import get_column_letter
 
 import frappe
 from frappe import _
-from frappe.utils import cint, get_first_day, get_last_day, getdate
+from frappe.utils import cint, flt, get_first_day, get_last_day, getdate
 
 from hrms.miyano_xlsx import (
 	SIGN_APPROVED_LABEL,
@@ -43,7 +43,7 @@ from hrms.miyano_xlsx import (
 	signature_date_line,
 	signature_names,
 )
-from hrms.payroll.report.mvl_salary_register.mvl_salary_register import TOTAL_LABEL, execute
+from hrms.payroll.report.mvl_salary_register.mvl_salary_register import TOTAL_LABEL, execute, get_columns
 from hrms.vn_payroll.mvl import MVLConfig, default_config
 
 SHEET_TITLE = "BẢNG LƯƠNG"  # mẫu 09/2026 ô A5
@@ -101,6 +101,9 @@ WIDTHS = {
 	"Y": 15.72, "Z": 15.72,
 }  # fmt: skip
 
+# Cột người xem tự thêm trên màn hình (Add Column, vd Mã nhân viên) không có trong mẫu.
+ADDED_COLUMN_WIDTH = 14.0
+
 # Căn ngang trong ô dữ liệu theo mẫu: chữ (B, C) và nhóm cột giảm trừ/quy đổi (Q…T) để General,
 # còn lại căn giữa. Dọc luôn giữa; từ cột Số công trở đi xuống dòng trong ô.
 GENERAL_ALIGNED = {"employee_name", "work_type", "dependents", "deduction_n", "converted_o", "taxable_p"}
@@ -152,7 +155,7 @@ def build_workbook(
 	write_constants(ws, columns, body, config)
 	write_header(ws, columns)
 	end_row = write_rows(ws, columns, body, total)
-	set_widths(ws, last_col)
+	set_widths(ws, columns)
 	ws.freeze_panes = f"D{FIRST_DATA_ROW}"  # mẫu: giữ STT + Họ tên + Loại HĐ khi cuộn ngang
 	ws.sheet_view.zoomScale = 70
 
@@ -246,15 +249,14 @@ def write_constants(ws, columns: list[dict], body: list[dict], config: MVLConfig
 
 
 def excel_columns(columns: list[dict]) -> list[dict]:
-	"""Cột của file: thay "Mã NV" bằng STT, đổi nhãn theo mẫu ở chỗ mẫu khác màn hình."""
-	out = []
+	"""Cột của file: STT luôn đứng đầu thay cho "Mã NV" (mã hệ thống), đổi nhãn theo mẫu ở chỗ mẫu khác
+	màn hình. Các cột còn lại giữ đúng thứ tự nhận vào — tức thứ tự đang xem trên màn hình."""
+	out = [STT_COLUMN]
 	for c in columns:
-		if c.get("fieldname") == "employee":
-			out.append(STT_COLUMN)
-		elif c.get("fieldname") in EXCEL_LABELS:
-			out.append(dict(c, label=EXCEL_LABELS[c["fieldname"]]))
-		else:
-			out.append(c)
+		fieldname = c.get("fieldname")
+		if fieldname == "employee":
+			continue
+		out.append(dict(c, label=EXCEL_LABELS[fieldname]) if fieldname in EXCEL_LABELS else c)
 	return out
 
 
@@ -266,6 +268,107 @@ def split_total_row(data: list[dict]) -> tuple[list[dict], dict | None]:
 	body = [r for r in data if r and r.get("employee")]
 	totals = [r for r in data if r and not r.get("employee") and r.get("employee_name")]
 	return body, (totals[-1] if totals else None)
+
+
+# ------------------------------------------------------- theo màn hình đang xem
+
+
+def apply_view(
+	columns: list[dict],
+	data: list[dict],
+	view_columns: list[dict] | None = None,
+	row_keys: list[str] | None = None,
+) -> tuple[list[dict], list[dict]]:
+	"""Áp bố cục của danh sách ĐANG XEM lên `columns`/`data` mà `execute()` trả về.
+
+	Màn hình chỉ gửi BỐ CỤC — cột nào, thứ tự nào (`view_columns`, gồm cả cột tự thêm bằng Add
+	Column), dòng nào theo thứ tự nào (`row_keys` = tên phiếu lương, đã lọc + xếp). Số liệu vẫn là của
+	server: bảng lương là chứng từ trình ký, không chép số từ trình duyệt.
+
+	`None` = giữ nguyên phía đó (đúng báo cáo gốc). Dòng TỔNG CỘNG luôn ở cuối; số của nó được tính lại
+	từ các dòng được xuất (`write_total_row` / `csv_table`)."""
+	body, total = split_total_row(data)
+	if row_keys is not None:
+		by_key = {r.get("salary_slip"): r for r in body}
+		body = [by_key[k] for k in row_keys if k in by_key]
+	if view_columns:
+		columns = view_column_layout(columns, view_columns, body)
+	return columns, body + ([total] if total else [])
+
+
+def view_column_layout(columns: list[dict], view_columns: list[dict], body: list[dict]) -> list[dict]:
+	"""Cột theo thứ tự màn hình. Cột của báo cáo lấy định nghĩa của server; cột tự thêm được điền giá
+	trị từ DB (qua quyền đọc của người dùng). Cột không nhận ra thì bỏ."""
+	by_field = {c["fieldname"]: c for c in columns}
+	links = {c["fieldname"]: c.get("options") for c in columns if c.get("fieldtype") == "Link"}
+	out = []
+	for vc in view_columns:
+		fieldname = (vc or {}).get("fieldname")
+		if fieldname in by_field:
+			out.append(by_field[fieldname])
+		elif added := added_column(vc, links):
+			fill_added_column(added, body)
+			out.append(added)
+	return out
+
+
+def added_column(vc: dict, links: dict) -> dict | None:
+	"""Định nghĩa của một cột tự thêm (Add Column), hoặc None nếu không hợp lệ.
+
+	Phải treo vào một cột Link CÓ THẬT của báo cáo, trỏ đúng doctype của cột đó, và field phải có
+	trên doctype ấy. Không chặn thì trình duyệt đọc được field tuỳ ý của doctype tuỳ ý qua lối này.
+	Nhãn + kiểu lấy từ meta, không lấy từ trình duyệt."""
+	link = vc.get("link_field")
+	link = link.get("fieldname") if isinstance(link, dict) else link
+	doctype = vc.get("doctype")
+	fieldname = vc.get("fieldname") or ""
+	# Frappe gắn đuôi "-<doctype>" khi field trùng tên cột có sẵn (vd employee_name-employee)
+	field = fieldname.split("-")[0]
+	if not (doctype and link and links.get(link) == doctype):
+		return None
+	df = frappe.get_meta(doctype).get_field(field)
+	if not df:
+		return None
+	return {
+		"fieldname": fieldname,
+		"label": _(df.label),
+		"fieldtype": df.fieldtype,
+		"options": df.options,
+		"doctype": doctype,
+		"field": field,
+		"link": link,
+	}
+
+
+def fill_added_column(column: dict, body: list[dict]) -> None:
+	from frappe.desk.query_report import get_data_for_custom_field  # kiểm quyền đọc doctype
+
+	names = list({r.get(column["link"]) for r in body if r.get(column["link"])})
+	values = get_data_for_custom_field(column["doctype"], column["field"], names) if names else {}
+	for r in body:
+		r[column["fieldname"]] = values.get(r.get(column["link"]))
+
+
+def csv_table(columns: list[dict], data: list[dict]) -> list[list]:
+	"""Bảng CSV của danh sách đang xem: dòng nhãn, các dòng nhân viên, dòng TỔNG CỘNG cộng lại đúng
+	các dòng có trong file (cùng luật cột cộng/không cộng với file Excel)."""
+	body, _total = split_total_row(data)
+	fields = [c["fieldname"] for c in columns]
+	table = [[c.get("label") or c["fieldname"] for c in columns]]
+	table += [[r.get(f) for f in fields] for r in body]
+	if body:
+		total = [
+			sum(flt(r.get(c["fieldname"])) for r in body)
+			if is_numeric(c) and c["fieldname"] not in NOT_SUMMED
+			else None
+			for c in columns
+		]
+		text_cols = [i for i, c in enumerate(columns) if not is_numeric(c)]
+		label_at = fields.index("employee_name") if "employee_name" in fields else next(iter(text_cols), None)
+		if label_at is not None:
+			total[label_at] = _(TOTAL_LABEL)
+		table.append(total)
+	return table
 
 
 # ------------------------------------------------------------------ lưới
@@ -349,10 +452,19 @@ def alignment_for(c: dict) -> Alignment:
 	)
 
 
-def set_widths(ws, last_col: int) -> None:
-	for i in range(1, last_col + 1):
-		letter = get_column_letter(i)
-		ws.column_dimensions[letter].width = WIDTHS.get(letter, 13.0)
+def template_widths() -> dict[str, float]:
+	"""{fieldname: bề rộng} — bề rộng của mẫu gắn theo CỘT DỮ LIỆU chứ không theo chữ cái cột, để cột
+	bị dời chỗ (người xem ẩn/xếp lại/thêm cột) vẫn giữ bề rộng của chính nó."""
+	return {
+		c["fieldname"]: WIDTHS.get(get_column_letter(i), 13.0)
+		for i, c in enumerate(excel_columns(get_columns()), start=1)
+	}
+
+
+def set_widths(ws, columns: list[dict]) -> None:
+	widths = template_widths()
+	for i, c in enumerate(columns, start=1):
+		ws.column_dimensions[get_column_letter(i)].width = widths.get(c.get("fieldname"), ADDED_COLUMN_WIDTH)
 
 
 def setup_print(ws, last_col: int) -> None:
@@ -510,9 +622,17 @@ def download(
 	approved_by: str | None = None,
 	prepared_title: str | None = None,
 	approved_title: str | None = None,
+	file_format: str | None = None,
+	view_columns: str | list | None = None,
+	row_keys: str | list | None = None,
 ):
-	"""Endpoint của nút Export (Excel theo mẫu, có khối ký) trên `MVL Salary Register`."""
-	from frappe.desk.utils import provide_binary_file
+	"""Endpoint của nút Export trên `MVL Salary Register`: Excel theo mẫu (có khối ký) hoặc CSV.
+
+	File là đúng danh sách ĐANG XEM: `view_columns` (cột hiện, thứ tự, cột tự thêm) + `row_keys` (dòng đã
+	lọc/xếp) — xem `apply_view`. `visible_idx` chỉ còn cho trang chưa tải lại JS mới (không giữ thứ tự)."""
+	import csv
+
+	from frappe.desk.utils import get_csv_bytes, provide_binary_file
 
 	from hrms.vn_payroll.settings import config_from_settings
 
@@ -528,10 +648,20 @@ def download(
 
 	columns, data = execute(filters)
 
-	visible = frappe.parse_json(visible_idx) if visible_idx else None
-	if visible:
+	row_keys = frappe.parse_json(row_keys) if isinstance(row_keys, str) else row_keys
+	if row_keys is None and (visible := frappe.parse_json(visible_idx) if visible_idx else None):
 		keep = set(visible)
 		data = [row for i, row in enumerate(data) if i in keep]
+	view_columns = frappe.parse_json(view_columns) if isinstance(view_columns, str) else view_columns
+	columns, data = apply_view(columns, data, view_columns, row_keys)
+
+	name = f"Bang luong {cint(filters.get('month')):02d}-{cint(filters.get('year'))}"
+	if file_format == "CSV":
+		table = csv_table(columns, data)
+		provide_binary_file(
+			name, "csv", get_csv_bytes(table, {"delimiter": ",", "quoting": csv.QUOTE_NONNUMERIC})
+		)
+		return
 
 	stream = BytesIO()
 	signatures = {
@@ -541,7 +671,4 @@ def download(
 		"approved_title": approved_title,
 	}
 	build_workbook(columns, data, filters, signatures, config_from_settings()).save(stream)
-
-	filters = frappe._dict(filters)
-	name = f"Bang luong {cint(filters.month):02d}-{cint(filters.year)}"
 	provide_binary_file(name, "xlsx", stream.getvalue())

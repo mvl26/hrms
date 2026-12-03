@@ -88,6 +88,56 @@ class TestBangLuongMVL(PerTestRollback, FrappeTestCase):
 		self.assertEqual(row["work_i"] + row["lunch_j"] + row["holiday_bonus"], row["gross_k"])
 		self.assertGreaterEqual(data[-1]["holiday_bonus"], 500_000)
 
+	@change_settings("Payroll Settings", {"payroll_based_on": "Attendance"})
+	def test_download_follows_the_on_screen_view(self):
+		"""Thêm cột Mã nhân viên trên màn hình + xếp theo nó → file tải về đúng cột đó, đúng thứ tự đó."""
+		import csv
+		import io
+
+		from hrms.vn_payroll.salary_xlsx import download
+
+		ensure_fiscal_year_2099()
+		ensure_mvl_defaults()
+		slips = {}
+		for email, number in (("blmvl_view_a@codes.com", "B-002"), ("blmvl_view_b@codes.com", "A-001")):
+			emp = make_employee(email, company=default_company())
+			frappe.db.set_value("Employee", emp, "employee_number", number)
+			make_ssa(emp, base=5_000_000, custom_salary_type="Bán thời gian")
+			mark_full_month(emp)
+			ss = make_slip(emp, salary_type="Bán thời gian")
+			ss.submit()
+			slips[number] = ss
+
+		filters = {"company": default_company(), "month": 6, "year": 2099}
+		_columns, data = execute(frappe._dict(filters))
+		# mỗi dòng mang khoá phiếu lương — màn hình dùng nó để nói thứ tự dòng đang xem
+		keys = {r.get("salary_slip") for r in data if r.get("employee")}
+		self.assertLessEqual({s.name for s in slips.values()}, keys)
+
+		view = [
+			{
+				"fieldname": "employee_number",
+				"label": "Mã nhân viên",
+				"fieldtype": "Data",
+				"doctype": "Employee",
+				"link_field": {"fieldname": "employee"},
+			},
+			{"fieldname": "employee_name"},
+			{"fieldname": "net_t"},
+		]
+		order = [slips["A-001"].name, slips["B-002"].name]  # đã xếp theo Mã nhân viên trên màn hình
+		download(
+			filters=frappe.as_json(filters),
+			file_format="CSV",
+			view_columns=frappe.as_json(view),
+			row_keys=frappe.as_json(order),
+		)
+		rows = list(csv.reader(io.StringIO(frappe.response["filecontent"].decode("utf-8"))))
+		label = frappe._(frappe.get_meta("Employee").get_label("employee_number"))  # nhãn của server
+		self.assertEqual(rows[0], [label, "Họ tên", "Thực lĩnh sau khi trừ TNCN, BHXH"])
+		self.assertEqual([r[0] for r in rows[1:]], ["A-001", "B-002", ""])
+		self.assertEqual(rows[-1][1], "TỔNG CỘNG")
+
 	def test_probation_pay_mode_is_gross(self):
 		# `docs/Bang luong 11.xlsx`: thử việc = mã chính sách GROSS (NLĐ tự chịu thuế khấu trừ 10%);
 		# mọi loại còn lại công ty nộp thay → NET

@@ -7,6 +7,8 @@ phiếu lương thật: dữ liệu giả đủ để kiểm bố cục, dòng t
 liệu đã có `test_mvl_salary_register.py` (báo cáo) và `tests/test_mvl.py` (engine) canh.
 """
 
+from openpyxl.utils import get_column_letter
+
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
@@ -347,3 +349,131 @@ class TestSalaryXlsxEdges(PerTestRollback, FrappeTestCase):
 		with self.assertRaises(frappe.ValidationError) as cm:
 			download(filters=frappe.as_json({"company": "X"}))
 		self.assertIn("Bảng lương", str(cm.exception))
+
+
+def keyed_rows():
+	"""`sample_rows` + khoá phiếu lương — đúng khoá mà bảng trên màn hình dùng để nói thứ tự dòng."""
+	a, b, total = sample_rows()
+	a.salary_slip, b.salary_slip = "Sal Slip/A", "Sal Slip/B"
+	return [a, b, total]
+
+
+def view_col(fieldname, **kw):
+	"""Một cột như `report.get_visible_columns()` gửi lên (chỉ phần bố cục, không số liệu)."""
+	return {"fieldname": fieldname, **kw}
+
+
+class TestExportFollowsTheView(PerTestRollback, FrappeTestCase):
+	"""File xuất ra phải là đúng danh sách đang xem: cột nào, thứ tự nào, dòng nào, xếp thế nào."""
+
+	def test_rows_follow_the_on_screen_order(self):
+		from hrms.vn_payroll.salary_xlsx import apply_view
+
+		_cols, data = apply_view(get_columns(), keyed_rows(), row_keys=["Sal Slip/B", "Sal Slip/A"])
+		self.assertEqual([r.employee_name for r in data], ["Lê Văn Cường", "Trần Thị Bình", TOTAL_LABEL])
+
+		ws = build_workbook(get_columns(), data, FILTERS).worksheets[0]
+		self.assertEqual(ws.cell(FIRST_DATA_ROW, col("employee_name")).value, "Lê Văn Cường")
+		self.assertEqual(ws.cell(FIRST_DATA_ROW, 1).value, 1)  # STT đánh lại theo thứ tự mới
+
+	def test_rows_filtered_out_on_screen_are_left_out_and_the_total_follows(self):
+		from hrms.vn_payroll.salary_xlsx import apply_view
+
+		cols, data = apply_view(get_columns(), keyed_rows(), row_keys=["Sal Slip/A"])
+		self.assertEqual([r.employee_name for r in data], ["Trần Thị Bình", TOTAL_LABEL])
+		ws = build_workbook(cols, data, FILTERS).worksheets[0]
+		total_row = FIRST_DATA_ROW + 1
+		self.assertEqual(ws.cell(total_row, col("net_t")).value, 25_994_783)  # chỉ cộng dòng còn lại
+
+	def test_no_view_keeps_every_row_and_column(self):
+		from hrms.vn_payroll.salary_xlsx import apply_view
+
+		cols, data = apply_view(get_columns(), keyed_rows())
+		self.assertEqual([c["fieldname"] for c in cols], FIELDS)
+		self.assertEqual(len(data), 3)
+
+	def test_columns_follow_the_on_screen_order_and_hidden_ones_drop(self):
+		from hrms.vn_payroll.salary_xlsx import apply_view
+
+		view = [view_col("net_t"), view_col("employee_name"), view_col("employee")]
+		cols, data = apply_view(get_columns(), keyed_rows(), view_columns=view)
+		self.assertEqual([c["fieldname"] for c in cols], ["net_t", "employee_name", "employee"])
+		# định nghĩa cột (nhãn, kiểu) vẫn là của server, không phải của trình duyệt
+		self.assertEqual(cols[0]["fieldtype"], "Currency")
+
+		ws = build_workbook(cols, data, FILTERS).worksheets[0]
+		header = [ws.cell(HEADER_ROW, i).value for i in range(1, 4)]
+		self.assertEqual(header, ["STT", "Thực lĩnh sau khi trừ TNCN, BHXH", "Họ tên"])  # STT luôn đầu
+		self.assertIsNone(ws.cell(HEADER_ROW, 4).value)  # Mã NV hệ thống không lên tờ giấy
+
+	def test_an_added_employee_column_is_filled_from_the_employee_record(self):
+		from erpnext.setup.doctype.employee.test_employee import make_employee
+
+		from hrms.vn_payroll.salary_xlsx import apply_view
+
+		emp = make_employee("export_view_code@codes.com")
+		frappe.db.set_value("Employee", emp, "employee_number", "MVL-0007")
+		rows = keyed_rows()
+		rows[0].employee = emp
+		added = view_col(
+			"employee_number",
+			label="Mã nhân viên",
+			fieldtype="Data",
+			doctype="Employee",
+			link_field={"fieldname": "employee"},
+		)
+		view = [view_col("employee_name"), added, view_col("net_t")]
+		cols, data = apply_view(get_columns(), rows, view_columns=view)
+		self.assertEqual([c["fieldname"] for c in cols], ["employee_name", "employee_number", "net_t"])
+		self.assertEqual(data[0].employee_number, "MVL-0007")
+
+		ws = build_workbook(cols, data, FILTERS).worksheets[0]
+		# nhãn lấy từ meta của server (dịch theo ngôn ngữ người xuất), không lấy chữ trình duyệt gửi
+		label = frappe._(frappe.get_meta("Employee").get_label("employee_number"))
+		self.assertEqual(ws.cell(HEADER_ROW, 3).value, label)
+		self.assertEqual(ws.cell(FIRST_DATA_ROW, 3).value, "MVL-0007")
+
+	def test_an_added_column_must_hang_off_a_link_column_of_its_doctype(self):
+		"""Trình duyệt chỉ được chọn bố cục: cột tự thêm phải đi qua một cột Link CÓ THẬT của báo cáo
+		trỏ đúng doctype đó — không thì là lối đọc dữ liệu tuỳ ý (vd bảng User qua cột employee)."""
+		from hrms.vn_payroll.salary_xlsx import apply_view
+
+		forged = view_col(
+			"email", label="Email", fieldtype="Data", doctype="User", link_field={"fieldname": "employee"}
+		)
+		cols, _data = apply_view(
+			get_columns(), keyed_rows(), view_columns=[view_col("employee_name"), forged]
+		)
+		self.assertEqual([c["fieldname"] for c in cols], ["employee_name"])
+
+	def test_unknown_columns_are_ignored(self):
+		from hrms.vn_payroll.salary_xlsx import apply_view
+
+		cols, _data = apply_view(
+			get_columns(), keyed_rows(), view_columns=[view_col("nope"), view_col("net_t")]
+		)
+		self.assertEqual([c["fieldname"] for c in cols], ["net_t"])
+
+	def test_moved_columns_keep_their_template_width_and_added_ones_get_one(self):
+		from hrms.vn_payroll.salary_xlsx import WIDTHS
+
+		# bỏ 2 cột, thêm 1 cột → mọi cột từ Lương tháng trở đi dịch sang trái một cột
+		cols = [c for c in get_columns() if c["fieldname"] not in ("work_type", "pay_mode")]
+		cols.insert(2, {"fieldname": "employee_number", "label": "Mã nhân viên", "fieldtype": "Data"})
+		ws = build_workbook(cols, keyed_rows(), FILTERS).worksheets[0]
+		self.assertEqual(ws.column_dimensions["B"].width, WIDTHS["B"])  # Họ tên vẫn rộng như mẫu
+		self.assertGreater(ws.column_dimensions["C"].width, 10)  # cột thêm có bề rộng đọc được
+		# cột Lương tháng (mẫu cột F) dời sang trái vẫn giữ bề rộng của chính nó
+		base_col = [c["fieldname"] for c in cols].index("base_f") + 1
+		self.assertEqual(ws.column_dimensions[get_column_letter(base_col)].width, WIDTHS["F"])
+
+	def test_csv_is_the_view_with_a_total_of_the_rows_it_holds(self):
+		from hrms.vn_payroll.salary_xlsx import apply_view, csv_table
+
+		view = [view_col("employee_name"), view_col("employee"), view_col("net_t")]
+		cols, data = apply_view(get_columns(), keyed_rows(), view_columns=view, row_keys=["Sal Slip/B"])
+		table = csv_table(cols, data)
+		self.assertEqual(table[0], ["Họ tên", "Mã NV", "Thực lĩnh sau khi trừ TNCN, BHXH"])
+		self.assertEqual(table[1], ["Lê Văn Cường", "HR-EMP-00002", 25_994_783.0])
+		self.assertEqual(table[2], [TOTAL_LABEL, None, 25_994_783.0])
+		self.assertEqual(len(table), 3)
