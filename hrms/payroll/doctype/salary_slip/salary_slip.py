@@ -49,6 +49,7 @@ from hrms.payroll.doctype.salary_slip.salary_slip_loan_utils import (
 	set_loan_repayment,
 )
 from hrms.payroll.utils import sanitize_expression
+from hrms.utils import get_employee_email
 from hrms.vn_payroll.probation_split import missing_assignment_hint, slip_segment
 
 # cache keys
@@ -1968,43 +1969,90 @@ class SalarySlip(TransactionBase):
 		return total
 
 	def email_salary_slip(self):
-		receiver = frappe.db.get_value("Employee", self.employee, "prefered_email", cache=True)
+		# Miyano 2026-12-04: request chỉ chọn người nhận rồi xếp hàng — PDF render trong job nền, và
+		# job chỉ được đẩy SAU commit. Trước đây PDF chiếm 80-90% thời gian Submit (0,5-2 s/phiếu, đo
+		# trên miyano), còn job đẩy trước commit nên Submit lỗi/rollback vẫn có thể gửi phiếu đi.
+		# Người nhận: Email ưu tiên → user → email công ty → email cá nhân (`get_employee_email`);
+		# trước chỉ đọc Email ưu tiên, ô này trống khi chưa chọn "Preferred Contact Email" → không
+		# tạo Email Queue nào cho cả 6/6 nhân viên thật.
+		receiver = get_employee_email(self.employee)
+		if not receiver:
+			msgprint(_("{0}: Employee email not found, hence email not sent").format(self.employee_name))
+			return
+
+		enqueue(
+			deliver_salary_slip_email,
+			queue="short",
+			timeout=300,
+			now=frappe.flags.in_test,
+			enqueue_after_commit=True,
+			salary_slip=self.name,
+			receiver=receiver,
+		)
+
+	def deliver_email(self, receiver):
+		"""Tạo Email Queue cho `receiver` — chạy trong job nền.
+
+		Miyano 2026-12-04 (HR quyết): nội dung phiếu nằm NGAY trong thân email, render từ mẫu in mặc
+		định — không sinh PDF, không wkhtmltopdf. Ngoại lệ: bật "Encrypt salary slips in emails" thì
+		vẫn là PDF có mật khẩu và thân email KHÔNG chứa phiếu — thân email không khoá được, đưa số
+		lương vào đó là phá đúng thứ HR muốn bảo vệ."""
 		payroll_settings = frappe.get_single("Payroll Settings")
 
 		subject = f"Salary Slip - from {self.start_date} to {self.end_date}"
-		message = _("Please see attachment")
+		message = ""
 		if payroll_settings.email_template:
 			email_template = frappe.get_doc("Email Template", payroll_settings.email_template)
 			context = self.as_dict()
 			subject = frappe.render_template(email_template.subject, context)
 			message = frappe.render_template(email_template.response, context)
 
-		password = None
+		attachments = []
 		if payroll_settings.encrypt_salary_slips_in_emails:
 			password = generate_password_for_pdf(payroll_settings.password_policy, self.employee)
 			if not payroll_settings.email_template:
-				message += "<br>" + _(
-					"Note: Your salary slip is password protected, the password to unlock the PDF is of the format {0}."
-				).format(payroll_settings.password_policy)
-
-		if receiver:
-			email_args = {
-				"sender": payroll_settings.sender_email,
-				"recipients": [receiver],
-				"message": message,
-				"subject": subject,
-				"attachments": [
-					frappe.attach_print(self.doctype, self.name, file_name=self.name, password=password)
-				],
-				"reference_doctype": self.doctype,
-				"reference_name": self.name,
-			}
-			if not frappe.flags.in_test:
-				enqueue(method=frappe.sendmail, queue="short", timeout=300, is_async=True, **email_args)
-			else:
-				frappe.sendmail(**email_args)
+				message = (
+					_("Please see attachment")
+					+ "<br>"
+					+ _(
+						"Note: Your salary slip is password protected, the password to unlock the PDF is of the format {0}."
+					).format(payroll_settings.password_policy)
+				)
+			attachments = [
+				frappe.attach_print(self.doctype, self.name, file_name=self.name, password=password)
+			]
 		else:
-			msgprint(_("{0}: Employee email not found, hence email not sent").format(self.employee_name))
+			message = (message + "<br>" if message else "") + self.slip_html_for_email()
+
+		frappe.sendmail(
+			sender=payroll_settings.sender_email,
+			recipients=[receiver],
+			message=message,
+			subject=subject,
+			attachments=attachments,
+			reference_doctype=self.doctype,
+			reference_name=self.name,
+		)
+
+	def slip_html_for_email(self) -> str:
+		"""Mẫu in mặc định của Salary Slip (thân + CSS riêng của mẫu), không khung trang in.
+
+		CSS để trong `<style>`: lúc gửi Frappe chạy Premailer, chuyển thành style inline nên Gmail /
+		Outlook vẫn hiện đúng bảng."""
+		from frappe.www.printview import get_rendered_template
+
+		print_format = frappe.get_meta(self.doctype).default_print_format
+		print_format = frappe.get_cached_doc("Print Format", print_format) if print_format else None
+
+		ignore = frappe.flags.ignore_print_permissions
+		frappe.flags.ignore_print_permissions = True  # như `attach_print`: job gửi thay HR
+		try:
+			html = get_rendered_template(self, print_format=print_format, no_letterhead=1)
+		finally:
+			frappe.flags.ignore_print_permissions = ignore
+
+		css = print_format.css if print_format else None
+		return f"<style>{css}</style>{html}" if css else html
 
 	def update_status(self, salary_slip=None):
 		for data in self.timesheets:
@@ -2452,7 +2500,7 @@ def enqueue_email_salary_slips(names) -> None:
 	if isinstance(names, str):
 		names = json.loads(names)
 
-	# Miyano: kiểm người nhận NGAY lúc bấm. Thiếu Email ưu tiên thì `email_salary_slip` chỉ msgprint
+	# Miyano: kiểm người nhận NGAY lúc bấm. Thiếu email thì `email_salary_slip` chỉ msgprint
 	# bên trong job nền — không ai thấy, phiếu rơi im lặng (HR báo 2026-11-04: tích 10, tạo 6).
 	sendable, missing = split_slips_by_receiver(names)
 	if sendable:
@@ -2465,29 +2513,24 @@ def enqueue_email_salary_slips(names) -> None:
 		)
 	if missing:
 		frappe.msgprint(
-			_("KHÔNG gửi {0} phiếu vì nhân viên chưa có Email ưu tiên (Preferred Contact Email): {1}").format(
-				len(missing), ", ".join(missing)
-			),
+			_(
+				"KHÔNG gửi {0} phiếu vì nhân viên chưa có email nào (Email ưu tiên / user / email công ty / email cá nhân): {1}"
+			).format(len(missing), ", ".join(missing)),
 			indicator="orange",
 		)
 
 
 def split_slips_by_receiver(names) -> tuple[list[str], list[str]]:
-	"""(phiếu gửi được, tên nhân viên thiếu Email ưu tiên) — giữ thứ tự phiếu đã chọn."""
+	"""(phiếu gửi được, tên nhân viên không có email nào) — giữ thứ tự phiếu đã chọn.
+
+	Cùng thứ tự ưu tiên người nhận với `SalarySlip.email_salary_slip` (`get_employee_email`)."""
 	slips = {
 		r.name: r
 		for r in frappe.get_all(
 			"Salary Slip", filters={"name": ["in", names]}, fields=["name", "employee", "employee_name"]
 		)
 	}
-	emails = dict(
-		frappe.get_all(
-			"Employee",
-			filters={"name": ["in", list({s.employee for s in slips.values()})]},
-			fields=["name", "prefered_email"],
-			as_list=True,
-		)
-	)
+	emails = {emp: get_employee_email(emp) for emp in {s.employee for s in slips.values()}}
 	sendable, missing = [], []
 	for name in names:
 		slip = slips.get(name)
@@ -2500,14 +2543,26 @@ def split_slips_by_receiver(names) -> tuple[list[str], list[str]]:
 	return sendable, missing
 
 
+def deliver_salary_slip_email(salary_slip: str, receiver: str) -> None:
+	"""Job nền của `SalarySlip.email_salary_slip`: render PDF + tạo Email Queue."""
+	frappe.get_doc("Salary Slip", salary_slip).deliver_email(receiver)
+
+
 def email_salary_slips(names) -> None:
 	# Miyano: mỗi phiếu độc lập — trước đây một phiếu lỗi (PDF / email template) làm dừng cả job và
 	# mọi phiếu sau nó không bao giờ được gửi. Phiếu lỗi ghi Error Log + báo người bấm gửi.
+	# Đã ở trong job nền nên render PDF + tạo Email Queue tại chỗ (không xếp thêm job con) — lỗi PDF
+	# vẫn được bắt ở đây và báo lại cho người bấm.
 	failed = []
 	for name in names:
 		try:
 			salary_slip = frappe.get_doc("Salary Slip", name)
-			salary_slip.email_salary_slip()
+			receiver = get_employee_email(salary_slip.employee)
+			if not receiver:
+				frappe.throw(
+					_("{0}: Employee email not found, hence email not sent").format(salary_slip.employee_name)
+				)
+			salary_slip.deliver_email(receiver)
 		except Exception:
 			frappe.log_error(
 				title=_("Gửi email phiếu lương {0} lỗi").format(name),
