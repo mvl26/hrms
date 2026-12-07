@@ -107,13 +107,17 @@ doc_events = {
 	},
 	"Attendance Request": {
 		"before_insert": "hrms.hr.doctype.attendance_request.attendance_request_miyano.set_default_approver",
-		"validate": "hrms.hr.doctype.attendance_request.attendance_request_miyano.set_default_approver",
+		"validate": [
+			"hrms.hr.doctype.attendance_request.attendance_request_miyano.set_default_approver",
+			"hrms.hr.doctype.attendance_request.attendance_request_miyano.require_lunch_answer",
+		],
 		"after_insert": "hrms.hr.doctype.attendance_request.attendance_request_miyano.assign_to_approver",
 		"before_submit": [
 			"hrms.hr.doctype.attendance_request.attendance_request_miyano.guard_submit",
 			"hrms.hr.period_lock.guard_attendance_request",
 		],
 		"on_submit": "hrms.hr.doctype.attendance_request.attendance_request_miyano.set_attendance_request_code",
+		"before_cancel": "hrms.hr.doctype.attendance_request.attendance_request_miyano.release_lunch_answer",
 	},
 	"User": {
 		"validate": [
@@ -329,6 +333,7 @@ fixtures = [
 					"Leave Application-custom_half_day_period",
 					"Attendance Request-custom_approver",
 					"Attendance Request-custom_half_day_session",
+					"Attendance Request-custom_had_lunch",
 					"Expense Claim-custom_business_trip",
 					"Shift Type-custom_split_half_day",
 					"Shift Type-custom_lunch_start",

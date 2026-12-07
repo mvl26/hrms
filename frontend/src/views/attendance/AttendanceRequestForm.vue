@@ -34,6 +34,12 @@ const props = defineProps({
 // reactive object to store form data
 const attendanceRequest = ref({})
 
+// Miyano: quên chấm công / đi muộn-về sớm thì dấu chấm công không cho biết có ăn trưa hay không →
+// bắt buộc người nộp trả lời; duyệt đơn thì câu trả lời ghi vào ô "Ăn trưa" của ngày công.
+// Cùng danh sách với LUNCH_QUESTION_REASONS ở attendance_request_miyano.py.
+const LUNCH_FIELD = "custom_had_lunch"
+const LUNCH_QUESTION_REASONS = ["Missed Punch", "Late Or Early Leave"]
+
 // get form fields
 const formFields = createResource({
 	url: "hrms.api.get_doctype_fields",
@@ -51,6 +57,7 @@ const formFields = createResource({
 			if (field.fieldname === "half_day_date") field.hidden = true
 			if (field.fieldname === "half_day") field.hidden = true
 			if (field.fieldname === "custom_half_day_session") field.hidden = true
+			if (field.fieldname === LUNCH_FIELD) field.hidden = true
 			return field
 		})
 	},
@@ -110,6 +117,19 @@ watch(
 				attendanceRequest.value.custom_half_day_session = "Sáng"
 			}
 		}
+	}
+)
+
+watch(
+	() => [attendanceRequest.value.reason, formFields.data],
+	([reason, fields]) => {
+		const field = fields?.find((f) => f.fieldname === LUNCH_FIELD)
+		if (!field) return // field chưa lên site
+		const asks = LUNCH_QUESTION_REASONS.includes(reason)
+		field.hidden = !asks
+		field.reqd = asks
+		// đổi sang lý do không hỏi thì bỏ câu trả lời cũ (server cũng bỏ)
+		if (!asks && attendanceRequest.value[LUNCH_FIELD]) attendanceRequest.value[LUNCH_FIELD] = null
 	}
 )
 

@@ -8,10 +8,13 @@ trên miyano). Test hook bằng thuộc tính in-memory (KHÔNG insert Custom Fi
 
 import json
 import os
+from unittest.mock import patch
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
+from frappe.utils import getdate
 
+from hrms.hr.doctype.attendance_request.attendance_request_miyano import LUNCH_QUESTION_REASONS
 from hrms.tests.isolation import PerTestRollback
 from hrms.tests.vn_test_utils import test_employee
 
@@ -714,6 +717,7 @@ class TestAttendanceRequestWorkCredit(PerTestRollback, FrappeTestCase):
 				"to_date": date,
 				"reason": reason,
 				"company": self.company,
+				"custom_had_lunch": "Có" if reason in LUNCH_QUESTION_REASONS else None,
 			}
 		)
 		req.insert(ignore_permissions=True)
@@ -787,6 +791,7 @@ class TestRequestRefreshesLunchFlag(PerTestRollback, FrappeTestCase):
 				"reason": reason,
 				"company": self.company,
 				"custom_approver": frappe.session.user,
+				"custom_had_lunch": "Có" if reason in LUNCH_QUESTION_REASONS else None,
 			}
 		)
 		ar.insert()
@@ -874,3 +879,160 @@ class TestHalfDayIsOneDayOnly(PerTestRollback, FrappeTestCase):
 		self.assertEqual(fields["half_day_date"].get("hidden"), 1)
 		self.assertFalse(fields["half_day_date"].get("mandatory_depends_on"))
 		self.assertIn("doc.from_date == doc.to_date", fields["half_day"].get("depends_on") or "")
+
+
+class TestLunchAnswerOnRequest(PerTestRollback, FrappeTestCase):
+	"""HR 2026-12-07: Quên chấm công / Đi muộn-về sớm phải trả lời "Có ăn trưa?" và câu trả lời thắng.
+
+	Dấu chấm của hai loại ngày này thiếu hoặc lệch giờ trưa, nên luật tự động (dấu vào-ra phủ
+	12:00-13:30) đoán sai: vào muộn 13:00 → "không ăn" dù thực tế có ăn. Duyệt đơn thì câu trả lời ghi
+	vào ô "Ăn trưa" (`custom_lunch_override`) của ngày công — ô chọn tay mà luật tự động không đè.
+	Field của đơn test bằng thuộc tính in-memory (không insert Custom Field — bẫy DDL)."""
+
+	def setUp(self):
+		from erpnext.setup.doctype.employee.test_employee import make_employee
+
+		from hrms.tests.vn_test_utils import default_company
+
+		self.company = default_company()
+		self.emp = make_employee(
+			"ar_lunch_answer@codes.test", company=self.company, date_of_joining="2098-01-01"
+		)
+		self.day = "2098-05-14"  # thứ Tư
+
+	def worked_day(self, code, *clock, day=None):
+		"""Ngày công hệ thống đã ghi (mã `code`) + các dấu chấm (giờ) của ngày đó — như thực tế: vào
+		muộn 13:00 thì ghi nửa ngày `1/2X`, quên chấm công thì ghi Vắng `V`."""
+		from datetime import datetime
+
+		from frappe.utils import get_time
+
+		from hrms.hr.doctype.employee_checkin.test_employee_checkin import make_checkin
+
+		day = day or self.day
+		for c in clock:
+			make_checkin(self.emp, datetime.combine(getdate(day), get_time(c)))
+		att = frappe.get_doc(
+			{
+				"doctype": "Attendance",
+				"employee": self.emp,
+				"attendance_date": day,
+				"company": self.company,
+				"custom_attendance_code": code,
+			}
+		).insert()
+		att.submit()
+		return att.name
+
+	def request(self, reason, had_lunch=None, to_date=None):
+		ar = frappe.get_doc(
+			{
+				"doctype": "Attendance Request",
+				"employee": self.emp,
+				"from_date": self.day,
+				"to_date": to_date or self.day,
+				"reason": reason,
+				"company": self.company,
+				"custom_approver": frappe.session.user,
+			}
+		)
+		ar.custom_had_lunch = had_lunch  # field mới: thuộc tính in-memory
+		return ar
+
+	def lunch(self, att):
+		return frappe.db.get_value("Attendance", att, ["custom_lunch", "custom_lunch_override"], as_dict=True)
+
+	def test_late_arrival_that_ate_lunch_counts_lunch(self):
+		att = self.worked_day("1/2X", "13:00", "17:30")  # vào muộn: dấu chấm không phủ giờ trưa
+		self.assertEqual(self.lunch(att).custom_lunch, 0)
+
+		self.request("Late Or Early Leave", "Có").insert().submit()
+
+		self.assertEqual(self.lunch(att), {"custom_lunch": 1, "custom_lunch_override": "Có"})
+
+	def test_missed_punch_that_did_not_eat_loses_lunch(self):
+		# Không dấu chấm nào: duyệt quên chấm công thì luật tự động mặc định "có ăn" (xem
+		# TestRequestRefreshesLunchFlag) — người nộp nói không ăn thì phải là không.
+		att = self.worked_day("V")
+
+		self.request("Missed Punch", "Không").insert().submit()
+
+		self.assertEqual(self.lunch(att), {"custom_lunch": 0, "custom_lunch_override": "Không"})
+
+	def test_every_day_of_a_multi_day_request_gets_the_answer(self):
+		days = [
+			self.worked_day("1/2X", "13:00", "17:30"),
+			self.worked_day("1/2X", "13:00", "17:30", day="2098-05-15"),
+		]
+
+		self.request("Late Or Early Leave", "Có", to_date="2098-05-15").insert().submit()
+
+		self.assertEqual([self.lunch(d).custom_lunch for d in days], [1, 1])
+
+	def test_the_answer_is_required_for_both_reasons(self):
+		from hrms.hr.doctype.attendance_request import attendance_request_miyano as m
+
+		with patch.object(m, "lunch_field_ready", return_value=True):
+			for reason in ("Missed Punch", "Late Or Early Leave"):
+				with self.subTest(reason=reason), self.assertRaisesRegex(frappe.ValidationError, "ăn trưa"):
+					self.request(reason).insert()
+
+	def test_no_answer_is_required_before_the_field_is_on_the_site(self):
+		"""Code chạy trước migrate (restart sớm) thì không được chặn mọi đơn quên chấm công."""
+		from hrms.hr.doctype.attendance_request import attendance_request_miyano as m
+
+		with patch.object(m, "lunch_field_ready", return_value=False):
+			self.request("Missed Punch").insert()
+
+	def test_other_reasons_ignore_a_stale_answer(self):
+		att = self.worked_day("X")
+		ar = self.request("Work From Home", "Có").insert()
+		self.assertFalse(ar.get("custom_had_lunch"), "đổi lý do thì câu trả lời cũ bị bỏ")
+
+		ar.submit()
+
+		self.assertNotIn(self.lunch(att).custom_lunch_override, ("Có", "Không"))
+
+	def test_cancelling_the_request_hands_the_day_back_to_the_automatic_rule(self):
+		att = self.worked_day("1/2X", "13:00", "17:30")
+		ar = self.request("Late Or Early Leave", "Có").insert()
+		ar.submit()
+
+		ar.cancel()
+
+		self.assertEqual(self.lunch(att).custom_lunch_override, "Tự động")
+
+	def test_a_later_manual_choice_by_hr_survives_the_cancel(self):
+		att = self.worked_day("1/2X", "13:00", "17:30")
+		ar = self.request("Late Or Early Leave", "Có").insert()
+		ar.submit()
+		frappe.db.set_value("Attendance", att, "custom_lunch_override", "Không")  # HR sửa tay sau duyệt
+
+		ar.cancel()
+
+		self.assertEqual(self.lunch(att).custom_lunch_override, "Không")
+
+
+class TestLunchAnswerFixture(FrappeTestCase):
+	"""Ô "Có ăn trưa?" trên form: chỉ hiện và bắt buộc với đúng hai lý do, giá trị khớp ô Ăn trưa."""
+
+	def test_field_is_defined_for_exactly_the_two_reasons(self):
+		cf = {c["name"]: c for c in _load_fixture("custom_field")}.get("Attendance Request-custom_had_lunch")
+		self.assertIsNotNone(cf, "thiếu Custom Field Attendance Request-custom_had_lunch")
+		self.assertEqual(cf["fieldtype"], "Select")
+		self.assertEqual([o for o in cf["options"].split("\n") if o], ["Có", "Không"])  # = ô Ăn trưa
+		self.assertFalse(cf.get("default"), "không chọn sẵn — người nộp phải tự trả lời")
+		for prop in ("depends_on", "mandatory_depends_on"):
+			self.assertIn("Missed Punch", cf[prop])
+			self.assertIn("Late Or Early Leave", cf[prop])
+
+	def test_field_is_in_the_hooks_fixture_filter(self):
+		import hrms.hooks as hooks
+
+		names = set()
+		for entry in hooks.fixtures:
+			if isinstance(entry, dict) and entry.get("dt") == "Custom Field":
+				nf = (entry.get("filters") or {}).get("name")
+				if isinstance(nf, list | tuple) and nf and nf[0] == "in":
+					names |= set(nf[1])
+		self.assertIn("Attendance Request-custom_had_lunch", names)

@@ -114,6 +114,66 @@ def guard_submit(doc, method=None):
 		)
 
 
+# --- ăn trưa theo câu trả lời của người nộp (HR chốt 2026-12-07) --------------------------------
+# Quên chấm công / đi muộn-về sớm: dấu chấm thiếu hoặc lệch giờ trưa, nên luật tự động (dấu vào-ra
+# phủ giờ nghỉ trưa) đoán sai — vào 13:00 thì ra "không ăn" dù thực tế có ăn. Người nộp BẮT BUỘC trả
+# lời "Có ăn trưa?"; duyệt đơn thì câu trả lời ghi vào ô "Ăn trưa" (`custom_lunch_override`) của ngày
+# công — ô chọn tay mà luật tự động không đè. Làm tại nhà / công tác / từ xa không ăn ở công ty nên
+# không hỏi. Chỉ đổi số buổi ăn trưa, không đổi số công.
+LUNCH_QUESTION_REASONS = ("Missed Punch", "Late Or Early Leave")
+LUNCH_FIELD = "custom_had_lunch"
+
+
+def lunch_field_ready() -> bool:
+	"""Field đã lên site chưa. Code có thể chạy trước migrate (restart sớm) — lúc đó không ai điền
+	được ô này, chặn thì mọi đơn quên chấm công / đi muộn đều kẹt."""
+	return frappe.get_meta("Attendance Request").has_field(LUNCH_FIELD)
+
+
+def lunch_answer(doc) -> str | None:
+	"""Câu trả lời "Có"/"Không" sẽ ghi lên ngày công; None khi lý do không hỏi hoặc chưa trả lời."""
+	from hrms.vn_payroll.lunch import LUNCH_OVERRIDE_NO, LUNCH_OVERRIDE_YES
+
+	if doc.get("reason") not in LUNCH_QUESTION_REASONS:
+		return None
+	answer = doc.get(LUNCH_FIELD)
+	return answer if answer in (LUNCH_OVERRIDE_YES, LUNCH_OVERRIDE_NO) else None
+
+
+def require_lunch_answer(doc, method=None):
+	"""``validate``: hai lý do kia phải trả lời ăn trưa; lý do khác thì bỏ câu trả lời còn sót (đổi lý
+	do sau khi đã chọn) để nó không bao giờ được ghi lên ngày công."""
+	if doc.get("reason") not in LUNCH_QUESTION_REASONS:
+		if doc.get(LUNCH_FIELD):
+			doc.set(LUNCH_FIELD, None)
+		return
+	if lunch_field_ready() and not lunch_answer(doc):
+		frappe.throw(
+			_('Hãy chọn buổi đó bạn có ăn trưa ở công ty không (ô "Có ăn trưa?").'),
+			title=_("Thiếu thông tin ăn trưa"),
+		)
+
+
+def release_lunch_answer(doc, method=None):
+	"""``before_cancel``: huỷ đơn thì trả ô "Ăn trưa" của các ngày công về "Tự động" — câu trả lời
+	không còn đơn nào đứng sau nữa, và ngày công huỷ rồi sửa lại (amend) sẽ chép nguyên ô đó theo.
+	Ngày HR đã chọn tay khác đi SAU khi duyệt thì giữ — đó là quyết định của HR, không phải của đơn."""
+	from hrms.vn_payroll.lunch import LUNCH_OVERRIDE_AUTO, refresh_lunch_flag
+
+	answer = lunch_answer(doc)
+	if not answer:
+		return
+	for name in frappe.get_all(
+		"Attendance",
+		filters={"attendance_request": doc.name, "docstatus": 1, "custom_lunch_override": answer},
+		pluck="name",
+	):
+		frappe.db.set_value(
+			"Attendance", name, "custom_lunch_override", LUNCH_OVERRIDE_AUTO, update_modified=False
+		)
+		refresh_lunch_flag(name)
+
+
 # --- mã công (thuần hiển thị, payroll-neutral) --------------------------------------------------
 UNPAID_CODE = "K"  # nửa còn lại KHÔNG làm → nghỉ không lương (native half_day_status="Absent" trừ 0.5)
 
@@ -195,6 +255,7 @@ def set_attendance_request_code(doc, method=None):
 	from hrms.vn_payroll.lunch import refresh_lunch_flag
 
 	code = REASON_TO_CODE.get(doc.get("reason"), DEFAULT_CODE)
+	lunch = lunch_answer(doc)
 	is_half = cint(doc.get("half_day")) and doc.get("half_day_date")
 	half_date = getdate(doc.get("half_day_date")) if is_half else None
 
@@ -240,6 +301,8 @@ def set_attendance_request_code(doc, method=None):
 			}
 		if hours := off_site_working_hours(doc, att):
 			vals["working_hours"] = hours
+		if lunch:
+			vals["custom_lunch_override"] = lunch  # người nộp đã nói rõ, quản lý đã duyệt
 		for field, value in vals.items():
 			frappe.db.set_value("Attendance", att.name, field, value, update_modified=False)
 		# Mã vừa đổi bằng `db_set` → cờ ăn trưa phải theo mã MỚI (quên chấm công được công nhận thì

@@ -121,6 +121,26 @@ làm remote. Hai lỗi đã sửa:
   + giờ, không huỷ ngày của đơn nghỉ.
 Test: `hrms/tests/test_half_day_leave_other_half.py`.
 
+### 4.5b Ăn trưa theo câu trả lời của người nộp (HR chốt 2026-12-07)
+Quên chấm công và đi muộn/về sớm có dấu chấm thiếu hoặc lệch giờ trưa, nên luật tự động (dấu vào-ra
+phủ khung nghỉ trưa, `hrms/vn_payroll/lunch.py`) đoán sai: vào muộn 13:00 thì ra "không ăn" dù thực tế
+có ăn; một dấu lẻ thì đoán theo IN/OUT. Số buổi ăn trưa đi thẳng vào phụ cấp ăn trưa trên phiếu lương.
+- Custom field `Attendance Request.custom_had_lunch` ("Có ăn trưa?", Select `Có`/`Không`, không chọn
+  sẵn) — **chỉ hiện và bắt buộc** khi `reason` ∈ {`Missed Punch`, `Late Or Early Leave`}
+  (`LUNCH_QUESTION_REASONS`). Giá trị trùng ô "Ăn trưa" của Attendance nên ghi thẳng, không đổi mã.
+  WFH / On Duty / Remote Work không hỏi (không ăn ở công ty); đổi sang lý do đó thì câu trả lời cũ bị xoá.
+- `validate` (`require_lunch_answer`): chặn khi thiếu câu trả lời — trừ khi field chưa lên site
+  (`lunch_field_ready`), để code chạy trước migrate không khoá mọi đơn quên chấm công.
+- `on_submit` (`set_attendance_request_code`): ghi câu trả lời vào `Attendance.custom_lunch_override`
+  của **mọi** ngày công thuộc đơn (đơn nhiều ngày: một câu cho tất cả), rồi `refresh_lunch_flag`. Ô chọn
+  tay thắng luật tự động; lượt dựng lại (`reapply_attendance_request`) ghi lại đúng câu trả lời.
+- `before_cancel` (`release_lunch_answer`): trả ô về `Tự động` — trừ ngày HR đã chọn tay KHÁC đi sau khi
+  duyệt. Không trả về thì ngày công huỷ-rồi-amend chép nguyên câu trả lời của một đơn đã huỷ.
+- Chỉ đổi số buổi ăn trưa (`custom_lunch`); `status`/`leave_type`/`half_day_status` không đổi → số công
+  và `payment_days` bất biến. Kỳ đã chốt: đơn đã bị chặn duyệt (`period_lock.guard_attendance_request`).
+- PWA `AttendanceRequestForm.vue`: FormView không đọc `depends_on` → tự hiện/ẩn + `reqd` theo `reason`.
+Test: `TestLunchAnswerOnRequest`, `TestLunchAnswerFixture` trong `test_attendance_request_miyano.py`.
+
 ### 4.6 PWA (bật lại self-service)
 - Khôi phục 3 route `/attendance-requests` (list/new/detail) trong `frontend/src/router/attendance.js`.
 - Tile "Yêu cầu chấm công" ở `Home.vue` + mục "Recent Attendance Requests" ở `attendance/Dashboard.vue`.

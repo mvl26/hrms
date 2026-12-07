@@ -23,6 +23,7 @@ from frappe.utils import get_time, getdate
 
 from erpnext.setup.doctype.employee.test_employee import make_employee
 
+from hrms.hr.doctype.attendance_request.attendance_request_miyano import LUNCH_QUESTION_REASONS
 from hrms.tests.isolation import PerTestRollback
 from hrms.tests.vn_test_utils import default_company
 from hrms.tests.work_calendar_fixture import work_every_day
@@ -87,6 +88,8 @@ class TestHalfDayRequestWithCheckin(PerTestRollback, FrappeTestCase):
 				"custom_half_day_session": session if half else None,
 				"reason": reason,
 				"explanation": "Ra ngoài gặp khách hàng",
+				# quên chấm công / đi muộn-về sớm bắt buộc trả lời ăn trưa (HR 2026-12-07)
+				"custom_had_lunch": "Có" if reason in LUNCH_QUESTION_REASONS else None,
 			}
 		)
 		ar.insert()
