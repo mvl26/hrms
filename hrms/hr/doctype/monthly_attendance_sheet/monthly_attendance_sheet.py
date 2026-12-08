@@ -16,6 +16,7 @@ from frappe.utils import cint, getdate
 from hrms.hr.report.monthly_attendance_report.monthly_attendance_report import (
 	BUCKET_MARRIAGE,
 	SORT_FULL_NAME,
+	SORT_PICKED,
 	TOTAL_PAID,
 	employee_list,
 )
@@ -95,12 +96,18 @@ class MonthlyAttendanceSheet(Document):
 
 	def period_filters(self) -> frappe._dict:
 		"""Toàn bộ bộ lọc dựng bảng này: kỳ, phạm vi và danh sách chọn/bỏ/xếp nhân viên."""
+		filters = self.scope_filters()
+		filters.update(self.selection_filters())
+		return filters
+
+	def scope_filters(self) -> frappe._dict:
+		"""Kỳ + phạm vi (công ty, phòng ban) của bảng, CHƯA áp danh sách chọn/bỏ — tức mọi người báo cáo
+		Bảng chấm công tháng đưa ra khi không lọc ai."""
 		filters = frappe._dict(
 			month=self.month,
 			year=self.year,
 			company=self.company,
 			include_company_descendants=self.include_company_descendants,
-			**self.selection_filters(),
 		)
 		if self.department:
 			filters.department = self.department
@@ -113,6 +120,85 @@ class MonthlyAttendanceSheet(Document):
 		self.set_period_dates()
 		return {e.name for e in get_employees(self.period_filters(), self.from_date, self.to_date)}
 
+	def scope_employees(self) -> list:
+		"""Mọi người trong phạm vi + kỳ của bảng, xếp theo họ tên — danh sách gốc để tick chọn."""
+		from hrms.hr.report.monthly_attendance_report.monthly_attendance_report import get_employees
+
+		self.set_period_dates()
+		return get_employees(self.scope_filters(), self.from_date, self.to_date)
+
+	@frappe.whitelist()
+	def employee_choices(self) -> dict:
+		"""Dữ liệu cho hộp "Lấy nhân viên": mọi người trong phạm vi, ai đang có tên trên bảng thì tick.
+
+		Bảng chưa có danh sách riêng thì bỏ tick sẵn những người bảng ĐÃ CHỐT gần nhất của cùng phạm vi
+		đã bỏ (`carried_from`) — tài khoản chỉ dùng hệ thống, không chấm công, tháng nào cũng phải bỏ.
+		Chỉ là gợi ý trong hộp: chưa bấm Áp dụng thì bảng chưa đổi gì."""
+		scope = self.scope_employees()
+		carried_from = None
+		if self.has_employee_selection():
+			on_sheet = self.selected_employees()
+		else:
+			carried_from, dropped = self.last_closed_exclusions()
+			on_sheet = {e.name for e in scope} - dropped
+		return {
+			"employees": [
+				{
+					"employee": e.name,
+					"employee_name": e.employee_name,
+					"department": e.department,
+					"selected": e.name in on_sheet,
+				}
+				for e in scope
+			],
+			"carried_from": carried_from,
+		}
+
+	def last_closed_exclusions(self) -> tuple[str | None, set[str]]:
+		"""Người bị bỏ ở KỲ ĐÃ CHỐT GẦN NHẤT trước kỳ này (cùng công ty + phòng ban): có trong "Bỏ nhân
+		viên" của một bảng chốt kỳ đó mà không nằm trên bảng chốt nào của kỳ đó — bị bỏ ở bảng này rồi
+		chốt riêng ở bảng khác thì không tính. Kỳ gần nhất chốt cả phòng → không bỏ ai.
+
+		Trả (tên các bảng có bỏ người, {mã NV}); không có gì để mang sang → (None, ∅)."""
+		self.set_period_dates()
+		closed = frappe.get_all(
+			SHEET,
+			filters={
+				"company": self.company,
+				"department": self.department or ["is", "not set"],
+				"docstatus": 1,
+				"to_date": ["<", self.from_date],
+			},
+			fields=["name", "to_date", "excluded_employees"],
+			order_by="to_date desc, creation asc",
+		)
+		latest = [s for s in closed if s.to_date == closed[0].to_date]
+		dropping = [s for s in latest if employee_list(s.excluded_employees)]
+		dropped = set().union(*(employee_list(s.excluded_employees) for s in dropping))
+		dropped -= set().union(*sheet_members([s.name for s in latest]).values())
+		if not dropped:
+			return None, set()
+		return ", ".join(s.name for s in dropping), dropped
+
+	@frappe.whitelist()
+	def apply_employee_choice(self, employees: str | list | None = None) -> int:
+		"""Áp danh sách tick từ hộp "Lấy nhân viên" rồi lấy lại dữ liệu chấm công. Bảng nháp thôi.
+
+		Lưu thành "Bỏ nhân viên" (người trong phạm vi mà KHÔNG tick), không phải "Chỉ gồm": người mới
+		vào làm sau này vẫn tự có tên trên bảng, chẳng ai bị rơi khỏi bảng chỉ vì chưa ai nhớ tick.
+		Tick đủ cả phạm vi → danh sách trống → lại là bảng cả phòng ban/công ty."""
+		if self.docstatus != 0:
+			frappe.throw(_("Chỉ đổi danh sách nhân viên được khi bảng còn ở trạng thái nháp."))
+		keep = set(employee_list(employees))
+		scope = [e.name for e in self.scope_employees()]
+		if not keep.intersection(scope):
+			frappe.throw(_("Chọn ít nhất một nhân viên cho bảng công."), title=_("Chưa chọn ai"))
+		self.only_employees = ""
+		self.excluded_employees = "\n".join(e for e in scope if e not in keep)
+		if self.sort_by == SORT_PICKED:  # hết danh sách "Chỉ gồm" thì không còn thứ tự đã chọn
+			self.sort_by = SORT_FULL_NAME
+		return self.populate_from_attendance()
+
 	def before_submit(self):
 		self.refuse_empty_partial_sheet()
 		self.warn_about_unreviewed_days()
@@ -123,8 +209,8 @@ class MonthlyAttendanceSheet(Document):
 		if self.has_employee_selection() and not self.employees:
 			frappe.throw(
 				_(
-					"Bảng chưa có nhân viên nào trong danh sách đã chọn. Kiểm tra lại Phòng ban và danh "
-					"sách Nhân viên / Bỏ nhân viên, rồi bấm Lấy dữ liệu chấm công."
+					"Bảng chưa có nhân viên nào trong danh sách đã chọn. Kiểm tra lại Phòng ban, rồi bấm "
+					"Lấy nhân viên để chọn lại."
 				),
 				title=_("Bảng chốt trống"),
 			)
@@ -241,7 +327,7 @@ class MonthlyAttendanceSheet(Document):
 			frappe.throw(
 				_(
 					"{0} đã nằm trên Bảng công tháng {1} của cùng kỳ. Mỗi người chỉ được nằm trên một bảng "
-					"chốt — bỏ họ khỏi danh sách (Bỏ nhân viên), hoặc huỷ bảng kia (xoá nếu còn nháp) trước."
+					"chốt — bỏ tick họ ở nút Lấy nhân viên, hoặc huỷ bảng kia (xoá nếu còn nháp) trước."
 				).format(
 					", ".join(sorted((people.get(e) or frappe._dict()).employee_name or e for e in clash)),
 					", ".join(sorted(set().union(*clash.values()))),
@@ -385,6 +471,8 @@ def get_or_create_sheet(
 		signed_whole = next((s for s in sheets if s.docstatus == 1 and not s.partial), None)
 		if signed_whole:
 			return signed_whole.name
+		if not (only or excluded) and sheets:
+			return open_sheet_of_period(sheets)
 
 	doc = frappe.get_doc(
 		{
@@ -410,6 +498,14 @@ def get_or_create_sheet(
 	doc.populate_from_attendance()
 	doc.save()
 	return doc.name
+
+
+def open_sheet_of_period(sheets: list) -> str:
+	"""Báo cáo / Soát công KHÔNG chọn ai mà phạm vi đã có bảng một phần → mở bảng đó, giữ nguyên danh
+	sách của nó (sửa bằng nút "Lấy nhân viên" trên bảng). Trống bộ lọc nghĩa là "chưa chọn gì", không
+	phải "lấy lại tất cả": ghi đè sẽ âm thầm đưa tài khoản đã bỏ quay lại bảng, còn dựng bảng cả phòng
+	thứ hai thì vướng `check_duplicate`. Ưu tiên bảng nháp (còn sửa được), rồi bảng chốt mới nhất."""
+	return next((s for s in sheets if s.docstatus == 0), sheets[0]).name
 
 
 def reusable_draft(sheets: list, wanted_sheet) -> dict | None:

@@ -1,4 +1,5 @@
 // Copyright (c) 2026, Miyano Việt Nam.
+// {% include 'hrms/hr/employee_picker.js' %}
 //
 // Chặng 3-4 của luồng chấm công: CHỐT CÔNG -> LƯƠNG.
 // Nháp thì lấy dữ liệu + quay lại soát; đã chốt thì đi tiếp sang phiếu lương.
@@ -6,8 +7,14 @@
 frappe.ui.form.on("Monthly Attendance Sheet", {
 	refresh(frm) {
 		show_selection_headline(frm);
+		// Thêm / bớt người chỉ qua nút "Lấy nhân viên": xoá tay một dòng ở lưới thì danh sách "Bỏ nhân
+		// viên" không biết → bảng cả phòng vẫn khoá người đó mà họ không nằm trên bảng nào (lương kẹt).
+		frm.set_df_property("employees", "cannot_add_rows", true);
+		frm.set_df_property("employees", "cannot_delete_rows", true);
 
 		if (frm.doc.docstatus === 0) {
+			frm.add_custom_button(__("Lấy nhân viên"), () => pick_employees(frm));
+
 			frm.add_custom_button(__("Lấy dữ liệu chấm công"), () => {
 				frm.call({
 					doc: frm.doc,
@@ -78,10 +85,66 @@ function sheet_selection(frm) {
 	};
 }
 
+// Hộp "Lấy nhân viên": mọi người trong phạm vi (công ty / phòng ban / tháng) của bảng — đúng danh sách
+// báo cáo Bảng chấm công tháng đưa ra khi không lọc ai. Tick = có tên trên bảng, bỏ tick = bỏ khỏi bảng
+// (vd tài khoản chỉ dùng hệ thống, không chấm công). Áp dụng → lấy lại dữ liệu chấm công rồi lưu.
+function pick_employees(frm) {
+	frm.call({
+		doc: frm.doc,
+		method: "employee_choices",
+		freeze: true,
+		freeze_message: __("Đang lấy danh sách nhân viên..."),
+	}).then((r) => {
+		const data = r.message || {};
+		const people = data.employees || [];
+		if (!people.length) {
+			frappe.msgprint(
+				__("Không có nhân viên nào trong công ty / phòng ban / tháng của bảng này."),
+			);
+			return;
+		}
+		hrms.employee_picker.open({
+			title: __("Lấy nhân viên — tháng {0}/{1}", [frm.doc.month, frm.doc.year]),
+			people: people,
+			note: data.carried_from
+				? __(
+						"Đã bỏ tick sẵn những người bảng {0} (tháng trước) đã bỏ. Kiểm tra lại rồi bấm Áp dụng.",
+						[`<b>${frappe.utils.escape_html(data.carried_from)}</b>`],
+				  )
+				: "",
+			on_apply: (keep) => apply_employee_choice(frm, keep, people.length),
+		});
+	});
+}
+
+function apply_employee_choice(frm, keep, total) {
+	frm.call({
+		doc: frm.doc,
+		method: "apply_employee_choice",
+		args: { employees: keep },
+		freeze: true,
+		freeze_message: __("Đang lấy lại dữ liệu chấm công..."),
+	}).then((r) => {
+		frm.dirty();
+		return frm.save().then(() => {
+			frappe.show_alert({
+				message: __("Bảng công có {0} nhân viên (bỏ {1}).", [
+					r.message || 0,
+					total - keep.length,
+				]),
+				indicator: "green",
+			});
+		});
+	});
+}
+
 // Bảng chốt MỘT PHẦN khoá kỳ khác bảng cả phòng — nói rõ ngay đầu form để người chốt khỏi nhầm.
 function show_selection_headline(frm) {
 	const { only_employees, excluded_employees } = sheet_selection(frm);
-	if (!only_employees.length && !excluded_employees.length) return;
+	if (!only_employees.length && !excluded_employees.length) {
+		frm.dashboard.clear_headline(); // vừa tick lại đủ cả phòng → bỏ dòng báo "bảng một phần"
+		return;
+	}
 	const parts = [];
 	if (only_employees.length)
 		parts.push(__("chỉ gồm {0} nhân viên đã chọn", [only_employees.length]));

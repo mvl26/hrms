@@ -348,18 +348,42 @@ def sort_employees(rows: list, sort_by: str | None, picked: list[str] | None = N
 
 @frappe.whitelist()
 def employee_options(
-	company: str | None = None, department: str | None = None, txt: str | None = None
+	company: str | None = None,
+	department: str | None = None,
+	txt: str | None = None,
+	month: int | str | None = None,
+	year: int | str | None = None,
+	include_company_descendants: int | str | None = None,
 ) -> list:
-	"""Lựa chọn cho ô "Nhân viên" / "Bỏ nhân viên" (MultiSelectList) trên báo cáo và trang Soát công.
+	"""Danh sách nhân viên để chọn: ô "Nhân viên" / "Bỏ nhân viên" (MultiSelectList) của trang Soát công
+	và hộp tick "Chọn nhân viên" của báo cáo.
 
-	`value` là mã NV (thứ bộ lọc gửi về server), `label` là họ tên để người dùng nhận ra. Gồm cả người
-	đã nghỉ việc: họ vẫn có thể có công trong kỳ đang xem (`get_employees` mới là nơi quyết ai thuộc
-	kỳ). Đi qua `get_list` nên tôn trọng quyền xem Employee của người dùng."""
+	`value` là mã NV (thứ bộ lọc gửi về server), `label` là họ tên để người dùng nhận ra. Đi qua
+	`get_list` nên tôn trọng quyền xem Employee của người dùng.
+
+	- Không có kỳ: mọi người của công ty / phòng ban, kể cả đã nghỉ việc (họ vẫn có thể có công trong
+	  kỳ đang xem — `get_employees` mới là nơi quyết ai thuộc kỳ).
+	- Có `month` + `year`: CHỈ người thuộc kỳ — đúng danh sách báo cáo ra khi không lọc ai (kể cả công ty
+	  con nếu `include_company_descendants`), để hộp tick không lẫn người đã nghỉ từ lâu."""
 	filters = {}
-	if company:
-		filters["company"] = company
-	if department:
-		filters["department"] = department
+	if cint(month) and cint(year):
+		year_, month_ = cint(year), cint(month)
+		start = getdate(f"{year_}-{month_:02d}-01")
+		end = getdate(f"{year_}-{month_:02d}-{monthrange(year_, month_)[1]:02d}")
+		scope = frappe._dict(
+			company=company,
+			department=department,
+			include_company_descendants=cint(include_company_descendants),
+		)
+		names = [e.name for e in get_employees(scope, start, end)]
+		if not names:
+			return []
+		filters["name"] = ["in", names]
+	else:
+		if company:
+			filters["company"] = company
+		if department:
+			filters["department"] = department
 	or_filters = None
 	if txt:
 		like = f"%{txt}%"
@@ -379,6 +403,7 @@ def employee_options(
 			"description": " · ".join(
 				x for x in (r.name, r.department, _(r.status) if r.status != "Active" else None) if x
 			),
+			"department": r.department,
 		}
 		for r in rows
 	]

@@ -964,8 +964,23 @@ class TestEmployeeSelection(PerTestRollback, FrappeTestCase):
 		found = [o["value"] for o in employee_options(company=self.fx.company, txt=self.fx.dung)]
 		self.assertIn(self.fx.dung, found)  # tìm theo mã NV (LIKE, nên "EMP-1" cũng khớp "HR-EMP-1")
 
+	def test_picker_lists_only_people_of_the_period(self):
+		"""Hộp "Chọn nhân viên" của báo cáo gửi kèm tháng/năm → đúng danh sách báo cáo ra khi không lọc
+		ai: người đã nghỉ trước kỳ hay vào làm sau kỳ không có trong hộp."""
+		from hrms.hr.report.monthly_attendance_report.monthly_attendance_report import employee_options
+
+		frappe.db.set_value("Employee", self.fx.an, {"status": "Left", "relieving_date": "2099-02-15"})
+		opts = employee_options(company=self.fx.company, department=self.fx.dept_a, month="3", year="2099")
+		self.assertEqual([o["value"] for o in opts], [self.fx.duc])
+		self.assertEqual(opts[0]["department"], self.fx.dept_a)
+
+		# tháng 2 thì An còn đi làm (nghỉ ngày 15)
+		opts = employee_options(company=self.fx.company, department=self.fx.dept_a, month="2", year="2099")
+		self.assertEqual({o["value"] for o in opts}, {self.fx.an, self.fx.duc})
+
 	def test_sort_options_are_one_list_for_every_screen(self):
-		"""Report JS, trang Soát công và trường `sort_by` của Bảng Công Tháng phải dùng đúng chuỗi này."""
+		"""Trang Soát công và trường `sort_by` của Bảng Công Tháng phải dùng đúng chuỗi này. Báo cáo
+		không còn ô Sắp xếp (2026-12-08): người dùng sắp theo cột ngay trên bảng."""
 		import os
 
 		from hrms.hr.report.monthly_attendance_report.monthly_attendance_report import SORT_OPTIONS
@@ -975,10 +990,7 @@ class TestEmployeeSelection(PerTestRollback, FrappeTestCase):
 		self.assertEqual(tuple(meta_options.split("\n")), SORT_OPTIONS)
 
 		app = frappe.get_app_path("hrms")
-		for js in (
-			"hr/report/monthly_attendance_report/monthly_attendance_report.js",
-			"hr/page/attendance_review/attendance_review.js",
-		):
+		for js in ("hr/page/attendance_review/attendance_review.js",):
 			with open(os.path.join(app, js), encoding="utf-8") as f:
 				src = f.read()
 			for option in SORT_OPTIONS:
