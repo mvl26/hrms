@@ -676,8 +676,155 @@ class TestSheetEmployeeSelection(PerTestRollback, FrappeTestCase):
 		again = self.get_or_create(department=self.fx.dept_a, excluded_employees=[self.fx.an])
 		self.assertEqual(again.name, whole.name)
 
-	def test_get_or_create_explains_when_a_whole_sheet_would_overlap_a_closed_partial_one(self):
-		self.get_or_create(department=self.fx.dept_a, excluded_employees=[self.fx.an]).submit()
-		with self.assertRaises(frappe.ValidationError) as caught:
-			self.get_or_create(department=self.fx.dept_a)
-		self.assertIn("Bỏ nhân viên", str(caught.exception))
+	def test_get_or_create_without_a_selection_opens_the_closed_partial_sheet(self):
+		"""Báo cáo không chọn ai = "mở bảng của kỳ". Bảng đã chốt bỏ tài khoản không chấm công thì mở
+		nó, không dựng bảng cả phòng thứ hai (trước 2026-12-08: báo lỗi trùng)."""
+		closed = self.get_or_create(department=self.fx.dept_a, excluded_employees=[self.fx.an])
+		closed.submit()
+		again = self.get_or_create(department=self.fx.dept_a)
+		self.assertEqual(again.name, closed.name)
+
+	def test_get_or_create_without_a_selection_keeps_the_draft_list(self):
+		"""Danh sách sửa trên bảng (nút Lấy nhân viên) không bị báo cáo trống bộ lọc xoá mất."""
+		draft = self.sheet(department=self.fx.dept_a, excluded=[self.fx.an])
+		again = self.get_or_create(department=self.fx.dept_a)
+		self.assertEqual(again.name, draft.name)
+		self.assertEqual(again.excluded_employees, self.fx.an)
+		self.assertEqual(self.listed(again), [self.fx.duc])
+
+
+class TestSheetEmployeePicker(PerTestRollback, FrappeTestCase):
+	"""Nút "Lấy nhân viên" trên Bảng Công Tháng (2026-12-08): tick thêm / bỏ nhân viên ngay trên bảng
+	nháp — ví dụ bỏ tài khoản chỉ dùng hệ thống, không chấm công. Danh sách lưu thành "Bỏ nhân viên"
+	nên người mới vào làm vẫn tự có tên trên bảng; số liệu luôn lấy lại từ chấm công."""
+
+	def setUp(self):
+		from hrms.tests.vn_test_utils import selection_fixture
+
+		self.fx = selection_fixture()
+
+	def sheet(self, month="3", excluded=(), only=(), sort_by=None):
+		doc = frappe.get_doc(
+			{
+				"doctype": "Monthly Attendance Sheet",
+				"company": self.fx.company,
+				"department": self.fx.dept_a,
+				"month": month,
+				"year": 2097,
+				"only_employees": "\n".join(only),
+				"excluded_employees": "\n".join(excluded),
+				"sort_by": sort_by,
+			}
+		).insert()
+		doc.populate_from_attendance()
+		doc.save()
+		return doc
+
+	def choices(self, doc):
+		return doc.employee_choices()
+
+	def ticked(self, doc):
+		return {c["employee"]: c["selected"] for c in self.choices(doc)["employees"]}
+
+	def apply(self, doc, employees):
+		count = doc.apply_employee_choice(employees)
+		doc.save()
+		return count
+
+	# ── danh sách trong hộp chọn ─────────────────────────────────────────────────────────────
+
+	def test_choices_list_everyone_in_scope_ticked_by_default(self):
+		data = self.choices(self.sheet())
+		self.assertEqual([c["employee"] for c in data["employees"]], [self.fx.duc, self.fx.an])
+		self.assertTrue(all(c["selected"] for c in data["employees"]))
+		self.assertEqual(data["employees"][0]["employee_name"], "Lê Đức")
+		self.assertIsNone(data["carried_from"])
+
+	def test_choices_untick_the_people_the_sheet_leaves_off(self):
+		doc = self.sheet(excluded=[self.fx.an])
+		self.assertEqual(self.ticked(doc), {self.fx.duc: True, self.fx.an: False})
+
+	def test_choices_carry_the_exclusions_of_the_last_closed_sheet(self):
+		"""Tài khoản không chấm công tháng nào cũng phải bỏ — tháng sau mở hộp là đã bỏ sẵn."""
+		february = self.sheet(month="2", excluded=[self.fx.an])
+		february.submit()
+		data = self.choices(self.sheet())
+		self.assertEqual(data["carried_from"], february.name)
+		self.assertEqual({c["employee"]: c["selected"] for c in data["employees"]}[self.fx.an], False)
+
+	def test_choices_do_not_carry_over_a_list_the_sheet_already_has(self):
+		self.sheet(month="2", excluded=[self.fx.an]).submit()
+		doc = self.sheet(excluded=[self.fx.duc])
+		data = self.choices(doc)
+		self.assertIsNone(data["carried_from"])
+		self.assertEqual(self.ticked(doc), {self.fx.duc: False, self.fx.an: True})
+
+	def test_choices_do_not_carry_someone_closed_on_another_sheet(self):
+		"""Tháng 2: An bị bỏ ở bảng chính nhưng chốt riêng ở bảng thứ hai → An không phải tài khoản bỏ."""
+		self.sheet(month="2", excluded=[self.fx.an]).submit()
+		self.sheet(month="2", only=[self.fx.an]).submit()
+		data = self.choices(self.sheet())
+		self.assertIsNone(data["carried_from"])
+		self.assertTrue(all(c["selected"] for c in data["employees"]))
+
+	def test_choices_follow_only_the_latest_closed_month(self):
+		"""Tháng 1 bỏ An, tháng 2 chốt cả phòng (An quay lại) → tháng 3 không bỏ sẵn ai."""
+		self.sheet(month="1", excluded=[self.fx.an]).submit()
+		self.sheet(month="2").submit()
+		self.assertIsNone(self.choices(self.sheet())["carried_from"])
+
+	def test_choices_ignore_a_draft_of_an_earlier_month(self):
+		self.sheet(month="2", excluded=[self.fx.an])  # nháp, chưa ai ký
+		data = self.choices(self.sheet())
+		self.assertIsNone(data["carried_from"])
+
+	# ── áp danh sách ─────────────────────────────────────────────────────────────────────────
+
+	def test_unticked_people_leave_the_sheet(self):
+		doc = self.sheet()
+		self.assertEqual(self.apply(doc, [self.fx.duc]), 1)
+		self.assertEqual([r.employee for r in doc.employees], [self.fx.duc])
+		self.assertEqual(doc.excluded_employees, self.fx.an)
+		self.assertEqual(doc.only_employees, "")
+
+	def test_ticking_someone_back_puts_them_on_the_sheet(self):
+		doc = self.sheet(excluded=[self.fx.an])
+		self.apply(doc, [self.fx.duc, self.fx.an])
+		self.assertEqual({r.employee for r in doc.employees}, {self.fx.an, self.fx.duc})
+		self.assertEqual(doc.excluded_employees, "")
+		self.assertFalse(doc.has_employee_selection(), "tick đủ cả phòng = lại là bảng cả phòng")
+
+	def test_a_picked_list_becomes_an_exclusion_list_so_new_hires_still_show(self):
+		from erpnext.setup.doctype.employee.test_employee import make_employee
+
+		doc = self.sheet(only=[self.fx.duc], sort_by="Thứ tự đã chọn")
+		self.apply(doc, [self.fx.duc])
+		self.assertEqual(doc.only_employees, "")
+		self.assertEqual(doc.excluded_employees, self.fx.an)
+		self.assertEqual(doc.sort_by, "Họ và tên", "không còn danh sách chọn thì không còn 'thứ tự đã chọn'")
+
+		newcomer = make_employee(
+			"sel_moi@selection.test", company=self.fx.company, first_name="Võ Mới", department=self.fx.dept_a
+		)
+		doc.populate_from_attendance()
+		self.assertEqual({r.employee for r in doc.employees}, {self.fx.duc, newcomer})
+
+	def test_the_sheet_locks_only_the_people_left_on_it(self):
+		from hrms.hr.period_lock import locking_sheet
+
+		doc = self.sheet()
+		self.apply(doc, [self.fx.duc])
+		doc.submit()
+		self.assertEqual(locking_sheet(self.fx.duc, "2097-03-10"), doc.name)
+		self.assertIsNone(locking_sheet(self.fx.an, "2097-03-10"))
+
+	def test_ticking_nobody_is_refused(self):
+		doc = self.sheet()
+		with self.assertRaises(frappe.ValidationError):
+			doc.apply_employee_choice([])
+
+	def test_a_closed_sheet_refuses_a_new_list(self):
+		doc = self.sheet()
+		doc.submit()
+		with self.assertRaises(frappe.ValidationError):
+			doc.apply_employee_choice([self.fx.duc])

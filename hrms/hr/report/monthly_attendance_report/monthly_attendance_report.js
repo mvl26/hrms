@@ -1,4 +1,5 @@
 // Copyright (c) 2026, Miyano Việt Nam.
+// {% include 'hrms/hr/employee_picker.js' %}
 // Tên báo cáo viết thẳng chứ không đặt hằng số ở top-level: `frappe.dom.eval` chèn file này
 // thành <script> chạy ở phạm vi TOÀN CỤC, và Custom Report dẫn xuất sẽ nạp lại — `const` gặp
 // lần eval thứ hai là vỡ `SyntaxError: already been declared`, kéo sập cả script báo cáo.
@@ -56,27 +57,17 @@ frappe.query_reports["Monthly Attendance Report"] = {
 			fieldtype: "Check",
 			default: 1,
 		},
-		// Chọn / bỏ / xếp nhân viên — server lọc và xếp (`get_employees`), nên màn hình, file xuất,
-		// "Soát công" và "Chốt công tháng" bên dưới cùng ra MỘT danh sách, MỘT thứ tự.
-		{
-			fieldname: "only_employees",
-			label: __("Nhân viên"),
-			fieldtype: "MultiSelectList",
-			get_data: (txt) => vn_report_employee_options(txt),
-		},
+		// Danh sách chọn / bỏ nhân viên — server lọc (`get_employees`), nên màn hình, file xuất, "Soát công"
+		// và "Chốt công tháng" bên dưới cùng ra MỘT danh sách. Hai ô ẨN, đặt bằng nút "Chọn nhân viên"
+		// (tick cả loạt, lọc MỘT lần — 2026-12-08; trước là hai ô chọn, mỗi người chọn là chạy lại báo
+		// cáo). Vẫn là bộ lọc để nhận / chuyển tiếp danh sách qua route_options (Bảng Công Tháng, Soát
+		// công). Không còn ô Sắp xếp: sắp theo cột ngay trên bảng, file Excel theo đúng thứ tự đang hiện.
+		{ fieldname: "only_employees", label: __("Nhân viên"), fieldtype: "Data", hidden: 1 },
 		{
 			fieldname: "excluded_employees",
 			label: __("Bỏ nhân viên"),
-			fieldtype: "MultiSelectList",
-			get_data: (txt) => vn_report_employee_options(txt),
-		},
-		{
-			// giá trị phải khớp `SORT_OPTIONS` ở monthly_attendance_report.py
-			fieldname: "sort_by",
-			label: __("Sắp xếp"),
-			fieldtype: "Select",
-			options: ["Họ và tên", "Tên", "Mã nhân viên", "Phòng ban", "Thứ tự đã chọn"],
-			default: "Họ và tên",
+			fieldtype: "Data",
+			hidden: 1,
 		},
 	],
 
@@ -84,6 +75,10 @@ frappe.query_reports["Monthly Attendance Report"] = {
 		// Luồng chấm công: BẢNG CÔNG (đang ở đây) -> soát công -> chốt công -> lương.
 		// Hai nút này là chặng nối; đứng ở báo cáo là đi tiếp được, không phải nhớ đường.
 		// Hai chặng sau đi theo đúng danh sách nhân viên đang chọn/bỏ ở đây (quyết định 2026-12-01).
+		report.vn_pick_button = report.page.add_inner_button(__("Chọn nhân viên"), () =>
+			vn_report_pick_employees(report),
+		);
+
 		report.page.add_inner_button(__("Soát công"), () => {
 			const f = report.get_values();
 			frappe.route_options = {
@@ -252,6 +247,10 @@ frappe.query_reports["Monthly Attendance Report"] = {
 	},
 
 	// Tô nền mỗi ô mã công theo state màu server đã tính sẵn (`_state_<day>`). Thuần hiển thị.
+	after_datatable_render: function () {
+		vn_report_update_pick_button(frappe.query_report);
+	},
+
 	formatter: function (value, row, column, data, default_formatter) {
 		const html = default_formatter(value, row, column, data);
 		const fieldname = (column && column.fieldname) || "";
@@ -356,27 +355,82 @@ function vn_report_rows_on_screen(report) {
 	return (dt.datamanager.rowViewOrder || []).filter((i) => shown.has(i));
 }
 
-// Bộ chọn/bỏ/xếp nhân viên của báo cáo — chuyển nguyên sang Soát công và Chốt công tháng.
+// Danh sách chọn/bỏ nhân viên của báo cáo — chuyển nguyên sang Soát công và Chốt công tháng.
 function vn_report_selection(f) {
 	return {
-		only_employees: f.only_employees || [],
-		excluded_employees: f.excluded_employees || [],
-		sort_by: f.sort_by || "Họ và tên",
+		only_employees: vn_ids(f.only_employees),
+		excluded_employees: vn_ids(f.excluded_employees),
 	};
 }
 
-// Lựa chọn cho hai ô chọn nhân viên: tên hiện ra, mã NV gửi đi; theo công ty + phòng ban đang lọc.
-function vn_report_employee_options(txt) {
-	return frappe
+// Mã NV từ ô ẩn: mảng (đặt bằng nút / route_options) hoặc chuỗi "a,b" (giá trị đọc lại từ URL).
+function vn_ids(v) {
+	if (!v) return [];
+	if (Array.isArray(v)) return v.filter(Boolean);
+	return String(v)
+		.split(/[\n,]/)
+		.map((s) => s.trim())
+		.filter(Boolean);
+}
+
+// Nút "Chọn nhân viên": mọi người thuộc kỳ + công ty + phòng ban đang lọc, tick theo danh sách hiện tại.
+// Áp dụng → người KHÔNG tick vào "Bỏ nhân viên" (người mới vào làm vẫn tự hiện), chạy báo cáo MỘT lần.
+function vn_report_pick_employees(report) {
+	const f = report.get_values();
+	frappe
 		.call({
 			method: "hrms.hr.report.monthly_attendance_report.monthly_attendance_report.employee_options",
 			args: {
-				company: frappe.query_report.get_filter_value("company"),
-				department: frappe.query_report.get_filter_value("department"),
-				txt: txt,
+				company: f.company,
+				department: f.department,
+				month: f.month,
+				year: f.year,
+				include_company_descendants: f.include_company_descendants,
 			},
+			freeze: true,
+			freeze_message: __("Đang lấy danh sách nhân viên..."),
 		})
-		.then((r) => r.message || []);
+		.then((r) => {
+			const { only_employees, excluded_employees } = vn_report_selection(f);
+			const people = (r.message || []).map((o) => ({
+				employee: o.value,
+				employee_name: o.label,
+				department: o.department,
+				selected:
+					(!only_employees.length || only_employees.includes(o.value)) &&
+					!excluded_employees.includes(o.value),
+			}));
+			if (!people.length) {
+				frappe.msgprint(
+					__("Không có nhân viên nào trong công ty / phòng ban / tháng đang xem."),
+				);
+				return;
+			}
+			hrms.employee_picker.open({
+				title: __("Chọn nhân viên — tháng {0}/{1}", [f.month, f.year]),
+				people: people,
+				apply_label: __("Lọc"),
+				on_apply: (keep) => {
+					const dropped = people.filter((p) => !keep.includes(p.employee));
+					report.set_filter_value({
+						only_employees: [],
+						excluded_employees: dropped.map((p) => p.employee),
+					});
+				},
+			});
+		});
+}
+
+// Nhãn nút cho biết đang bỏ bao nhiêu người — hai ô lọc đã ẩn, không thì chẳng thấy danh sách ở đâu.
+function vn_report_update_pick_button(report) {
+	if (!report || !report.vn_pick_button) return;
+	const { only_employees, excluded_employees } = vn_report_selection(report.get_values() || {});
+	const parts = [];
+	if (only_employees.length) parts.push(__("chỉ {0}", [only_employees.length]));
+	if (excluded_employees.length) parts.push(__("bỏ {0}", [excluded_employees.length]));
+	report.vn_pick_button.text(
+		parts.length ? __("Chọn nhân viên ({0})", [parts.join(", ")]) : __("Chọn nhân viên"),
+	);
 }
 
 function is_dark_theme() {
